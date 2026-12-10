@@ -25,9 +25,8 @@
         "  LocalVectorTileDiskCache остаётся shared derived cache нового пути.",
         "- Старое mobile_render_mode/local_vector_tiles читается как metadata без",
         "  выбора renderer; schema/FID/geometry/rights/sync не мигрируют.",
-        "- LayerIdentifyPolicy включает только видимые слои; old flag не разрешает",
-        "  identify скрытого слоя. Unit policy и consumer DirectVectorTilesTest",
-        "  скомпилированы, execution после удаления сервера NOT_RUN;",
+        "- LayerIdentifyPolicy включает загруженные векторные слои при любом состоянии видимости.",
+        "  Выбор объекта использует исходные геометрию и атрибуты и сохраняет состояние слоя.",
         ""
       ]
     },

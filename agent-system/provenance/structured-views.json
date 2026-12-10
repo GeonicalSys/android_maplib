@@ -4,13 +4,13 @@
   "views": {
     "docs/manifest.yaml": {
       "layout_id": "lisa:maplib:metadata:maplib-module-manifest",
-      "sha256_utf8_lf": "0b810d978ef04532f941337e88185b901e14572795e8bf38128049c50cdad615",
+      "sha256_utf8_lf": "5884dbb1f0f776a80373fb8f7d80449d6320f5555c44c2f524e8886610b2f915",
       "source_fingerprints": {
         "agent-system/provenance/maplib-module-manifest.json": "0985d17cb7aa70e14473a089ace6e1304ab37941fc2b00dd891eb115db6b8695",
         "docs/scripts/module_manifest_knowledge.py": "6010dfb9a7cfc2cfe4f1afbfde9d865f9d225f07878bac5cf1e99d3ade68405c",
         "docs/scripts/structured_view_proof.py": "bae9d5c0273dbe26bfa4c4467c2c7210cbc75c1677cc25a9a6a4cf347b6bb54c"
       },
-      "ordered_records_sha256": "3dbda0e0b160a2b15cbffa24a0e4f87d9bdcfad312a75d5a9e841fb3753666b1",
+      "ordered_records_sha256": "9f4d8fc1348f3ebcd4777875d1ae8a64a53f778bb203fe7627eaa6fcc656842c",
       "ordered_count": 242
     }
   }

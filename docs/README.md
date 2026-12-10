@@ -700,9 +700,8 @@ protocol/sync decisions, MapLibre style/rendering и shared application APIs.
   LocalVectorTileDiskCache остаётся shared derived cache нового пути.
 - Старое mobile_render_mode/local_vector_tiles читается как metadata без
   выбора renderer; schema/FID/geometry/rights/sync не мигрируют.
-- LayerIdentifyPolicy включает только видимые слои; old flag не разрешает
-  identify скрытого слоя. Unit policy и consumer DirectVectorTilesTest
-  скомпилированы, execution после удаления сервера NOT_RUN;
+- LayerIdentifyPolicy включает загруженные векторные слои при любом состоянии видимости.
+  Выбор объекта использует исходные геометрию и атрибуты и сохраняет состояние слоя.
 
 - `MapDrawable.finishCreateNewFeature` допускает отсутствие временной edit-сессии
   после cold form recovery; если новый id отсутствует в process-local GeoJSON,
@@ -984,8 +983,8 @@ protocol/sync decisions, MapLibre style/rendering и shared application APIs.
 - Слой был невидим при import и не появился после локального включения: проверить
   `MapLibre visibility enable requires data reload`; наличие записи в
   `sourceFeaturesHashMap` не заменяет source/layer в текущем live style.
-- Выключенный слой отсутствует в identify: это текущая visible-only policy,
-  независимо от старого render mode; список атрибутов не включается скрыто.
+- Поиск по тапу включает выключенный векторный слой даже при отсутствии его отрисовки.
+  Идентификация использует данные слоя и не зависит от старого render mode.
 - При проблемах native SQLite tile work читать phase/counters/current epochs,
   actual free headroom и независимые visible-ID/pixel evidence. HTTP worker
   names/queue/503 больше не существуют в текущем renderer.

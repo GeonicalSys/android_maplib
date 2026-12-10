@@ -21,14 +21,14 @@ public class LayerIdentifyPolicyTest {
     }
 
     @Test
-    public void hiddenClassicLayerIsExcluded() {
-        assertFalse(LayerIdentifyPolicy.shouldInclude(new PolicyLayer(false, false)));
+    public void hiddenClassicLayerIsIncluded() {
+        assertTrue(LayerIdentifyPolicy.shouldInclude(new PolicyLayer(false, false)));
     }
 
     @Test
-    public void legacyRenderModeCannotMakeAHiddenLayerSelectable() {
+    public void hiddenLegacyConfiguredLayerIsIncluded() {
         NGWVectorLayer layer = legacyLayer(false);
-        assertFalse(LayerIdentifyPolicy.shouldInclude(layer));
+        assertTrue(LayerIdentifyPolicy.shouldInclude(layer));
     }
 
     @Test

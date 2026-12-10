@@ -19,8 +19,8 @@
     "body": {
       "role": "original_owner_markdown_lines",
       "value": [
-        "- Выключенный слой отсутствует в identify: это текущая visible-only policy,",
-        "  независимо от старого render mode; список атрибутов не включается скрыто.",
+        "- Поиск по тапу включает выключенный векторный слой даже при отсутствии его отрисовки.",
+        "  Идентификация использует данные слоя и не зависит от старого render mode.",
         "- При проблемах native SQLite tile work читать phase/counters/current epochs,",
         "  actual free headroom и независимые visible-ID/pixel evidence. HTTP worker",
         "  names/queue/503 больше не существуют в текущем renderer.",
