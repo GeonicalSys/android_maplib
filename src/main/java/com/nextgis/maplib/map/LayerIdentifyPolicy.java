@@ -6,13 +6,13 @@
 package com.nextgis.maplib.map;
 
 /**
- * Identifies visible layers independently from obsolete rendering metadata.
+ * Allows identification in loaded vector layers independently of rendering visibility.
  */
 public final class LayerIdentifyPolicy {
     private LayerIdentifyPolicy() {
     }
 
     public static boolean shouldInclude(VectorLayer layer) {
-        return layer != null && layer.isVisible();
+        return layer != null;
     }
 }

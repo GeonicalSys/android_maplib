@@ -1188,6 +1188,7 @@ public class NGWVectorLayer
         // Validate resource class/geometry/physical table before any write. This also repairs the
         // common metadata-only drift (for example, idqgs present in NGW + SQLite but absent from a
         // published mobile config) without scheduling a refill.
+        com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "configuration", -1, null, 0, null);
         ConfigRefreshOutcome preflightOutcome = tryRefreshServerResourceMetaAndConfig();
         if (preflightOutcome == ConfigRefreshOutcome.NETWORK_UNAVAILABLE) {
             SyncResultUtil.markNetworkUnavailable(syncResult);
@@ -1200,9 +1201,12 @@ public class NGWVectorLayer
         // Protect field work first. Pulling a large server snapshot before uploading local edits
         // needlessly keeps the only unsent copy exposed to process death and remote conflicts.
         if (!isRemoteReadOnly() && isRemoteSendAllowed()) {
+            com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "upload", -1, null, 0, null);
             HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName()
                     + " send local changes before pull");
             if (!sendLocalChanges(syncResult)) {
+                com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download_skipped_upload_incomplete",
+                        -1, null, 0, null);
                 HyperLog.w(Constants.TAG, "NGWVectorLayer: " + getName()
                         + " sendLocalChanges failed — remote pull skipped to preserve local edits");
                 return;
@@ -1219,7 +1223,8 @@ public class NGWVectorLayer
 
         // 2. get remote changes
         HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName() + " isRemoteGetAllowed is " + isRemoteGetAllowed());
-        if (isRemoteGetAllowed())
+        if (isRemoteGetAllowed()) {
+            com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download", -1, null, 0, null);
             if (!getChangesFromServer(authority, syncResult)) {
                 if (Constants.DEBUG_MODE) {
                     Log.d(Constants.TAG, "Get remote changes failed");
@@ -1232,6 +1237,8 @@ public class NGWVectorLayer
 
                 return; // layer not exist - exits
             }
+            com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download_applied", -1, null, 0, null);
+        }
 
         if (isRemoteReadOnly()) {
             HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName()
@@ -1414,6 +1421,8 @@ public class NGWVectorLayer
                 if (creating) {
                     FeaturePushResult pushed = addFeatureOnServer(changeFeatureId, syncResult, accountData,
                             changeRecordId, lastChangeRecordId);
+                    if (pushed.success) com.nextgis.maplib.util.SyncWorkspaceSession.observe(
+                            this, "feature_confirmed", -1, null, 0, null);
                     if (pushed.success && !NgwSyncIo.isCancellationRequested())
                         refreshFeatureFromServerAfterPush(pushed.remoteFeatureId, accountData, "addFeature");
                     if (!pushed.success) isError = true;
@@ -1427,6 +1436,8 @@ public class NGWVectorLayer
                             : (changeOperation & Constants.CHANGE_OPERATION_CHANGED) != 0 ? "update" : null;
                     if (operation == null || !sendQueuedMutation(operation, changeFeatureId, changeAttachId,
                             changeRecordId, lastChangeRecordId, accountData, syncResult)) isError = true;
+                    else com.nextgis.maplib.util.SyncWorkspaceSession.observe(this,
+                            attachment ? "attachment_confirmed" : "feature_confirmed", -1, null, 0, null);
                 }
                 sent++;
                 NgwSyncProgress.reportPush(sent, pushTotal);
@@ -1728,6 +1739,8 @@ public class NGWVectorLayer
             long attachId,
             SyncResult syncResult,
             HttpResponse response) {
+        com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, operation,
+                response == null ? 0 : response.getResponseCode(), null, 0, null);
         if (response != null) {
             QueuedMutation mutation = mQueuedMutation.get();
             if (mutation != null) mutation.httpStatus = response.getResponseCode();
@@ -2854,6 +2867,8 @@ public class NGWVectorLayer
                 NgwSyncIo.checkInterrupted();
                 trace.progress(++processed, "features");
                 NgwSyncProgress.reportApply(processed, Math.max(processed, scan.remoteIds.size()));
+                if ((processed & 1023) == 0)
+                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "layer_progress", -1, null, 0, null);
                 input.beginFeature();
                 NgwSyncResourceBudget.requireSpace(mPath, 64 * 1024);
                 Feature remoteFeature = NGWUtil.readNGWFeature(reader, getFields(), mCRS);
@@ -3018,6 +3033,10 @@ public class NGWVectorLayer
                 trace.stage("connect-" + attempt);
                 connection = getConnection(accountData);
                 int code = connection.getResponseCode();
+                if (code == HttpURLConnection.HTTP_PARTIAL || code < 200 || code >= 300) {
+                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "snapshot_http",
+                            code, connection.getHeaderField("X-Request-ID"), attempt, null);
+                }
                 if (code == HttpURLConnection.HTTP_PARTIAL) {
                     syncResult.stats.numIoExceptions++;
                     return FullSnapshotDownload.failed(code);
@@ -3063,11 +3082,16 @@ public class NGWVectorLayer
                     byte[] buffer = new byte[64 * 1024];
                     int read;
                     long received = 0;
+                    long nextDiagnosticProgress = 1024 * 1024;
                     while ((read = input.read(buffer)) >= 0) {
                         NgwSyncIo.checkInterrupted();
                         if (read > 0) {
                             output.write(buffer, 0, read);
                             received += read;
+                            if (received >= nextDiagnosticProgress) {
+                                com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "layer_progress", -1, null, 0, null);
+                                nextDiagnosticProgress = received + 1024 * 1024;
+                            }
                             trace.progress(received, "bytes");
                             NgwSyncProgress.reportDownload(received, contentLength);
                         }
@@ -3088,6 +3112,7 @@ public class NGWVectorLayer
                 if (snapshot != null && snapshot.exists()) {
                     snapshot.delete();
                 }
+                com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "snapshot_io", 0, null, attempt, e);
                 boolean transientFailure = !NgwSyncIo.isCancellationRequested()
                         && !(e instanceof NgwSyncResourceBudget.LimitException)
                         && NetworkUtil.isTransientNetworkFailure(e);
@@ -3649,6 +3674,8 @@ public class NGWVectorLayer
 
                 int code = urlConnection.getResponseCode();
                 if (code < 200 || code >= 300) {
+                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download_http",
+                            code, urlConnection.getHeaderField("X-Request-ID"), attempt, null);
                     String urlStr = "";
                     try {
                         if (urlConnection.getURL() != null) {
@@ -3747,6 +3774,7 @@ public class NGWVectorLayer
             } catch (IOException e) {
                 boolean transientNetworkFailure = !NgwSyncIo.isCancellationRequested()
                         && NetworkUtil.isTransientNetworkFailure(e);
+                com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download_io", 0, null, attempt, e);
                 if (transientNetworkFailure && attempt < NGW_SYNC_PULL_MAX_ATTEMPTS) {
                     sleepBeforeNgwSyncPullRetry(attempt, e.getMessage());
                     continue;

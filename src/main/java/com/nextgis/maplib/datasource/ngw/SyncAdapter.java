@@ -503,6 +503,7 @@ public class SyncAdapter
                         bundle,
                         retryBatch);
             } else if (layer instanceof INGWLayer) {
+                com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "layer", -1, null, 0, null);
                 HyperLog.v(Constants.TAG, "SyncAdapter: start sync " + layer.getName() + " is a NGW layer");
                 NgwSyncProgress.beginLayer(pendingChanges(layer));
                 INGWLayer ngwLayer = (INGWLayer) layer;
@@ -532,6 +533,7 @@ public class SyncAdapter
                     NgwSyncProgress.completeLayer();
                 }
             } else if (layer instanceof TrackLayer) {
+                com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "tracks", -1, null, 0, null);
                 HyperLog.v(Constants.TAG, "SyncAdapter: start sync" + layer.getName() + " is a tracking layer");
                 NgwSyncProgress.beginLayer(0);
                 ((TrackLayer) layer).sync();
@@ -669,6 +671,7 @@ public class SyncAdapter
                     + ProdLogUtil.truncateForLog(layer.getName(), 100)
                     + "\" res=" + layer.getRemoteId());
             NgwSyncProgress.resumeLayer(pendingChanges(layer));
+            com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "deferred_retry", -1, null, 0, null);
             layer.sync(authority, ver, syncResult);
             NgwSyncProgress.completeLayer();
 
@@ -710,6 +713,7 @@ public class SyncAdapter
             } else if (layer instanceof NGWVectorLayer) {
                 INGWLayer ngw = (INGWLayer) layer;
                 if (account.name.equals(ngw.getAccountName()) && ngw.getSyncType() == SYNC_NONE) {
+                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "configuration", -1, null, 0, null);
                     ((NGWVectorLayer) layer).syncNgwResourceConfigOnly(authority, syncResult,
                             forceRecheck);
                 }

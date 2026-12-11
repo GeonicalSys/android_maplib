@@ -25,7 +25,12 @@ public final class SyncWorkspaceSession implements AutoCloseable {
     private int pending;
     private final Map<String, External> external = new java.util.HashMap<>();
     private final long cancellationGeneration;
+    private final Observer observer;
     private volatile boolean failed, closed;
+
+    public interface Observer {
+        void observe(ILayer layer, String phase, int status, String requestId, int attempt, Throwable error);
+    }
 
     public SyncWorkspaceSession(MapContentProviderHelper map) {
         this(map, map != null && map.getCollectorProjectMetadata() != null
@@ -35,10 +40,15 @@ public final class SyncWorkspaceSession implements AutoCloseable {
         this(map, projectUid, NgwSyncIo.captureGeneration());
     }
     public SyncWorkspaceSession(MapContentProviderHelper map, String projectUid, long cancellationGeneration) {
+        this(map, projectUid, cancellationGeneration, null);
+    }
+    public SyncWorkspaceSession(MapContentProviderHelper map, String projectUid, long cancellationGeneration,
+                                Observer observer) {
         if (map == null) throw new IllegalArgumentException("Workspace is required");
         this.map = map;
         this.projectUid = projectUid == null ? "" : projectUid;
         this.cancellationGeneration = cancellationGeneration;
+        this.observer = observer;
         OPEN.put(token, this);
     }
     public MapContentProviderHelper getMap() { return map; }
@@ -49,6 +59,17 @@ public final class SyncWorkspaceSession implements AutoCloseable {
     }
     public String getToken() { return token; }
     public static SyncWorkspaceSession current() { return CURRENT.get(); }
+
+    public static void observe(ILayer layer, String phase, int status, String requestId, int attempt,
+                               Throwable error) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.observe(layer, phase, status, requestId, attempt, error);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(Constants.TAG, "Synchronization diagnostics unavailable", unavailable);
+        }
+    }
     public static SyncWorkspaceSession resolve(String token) {
         SyncWorkspaceSession found = token == null ? null : OPEN.get(token);
         return found != null && !found.closed ? found : null;
