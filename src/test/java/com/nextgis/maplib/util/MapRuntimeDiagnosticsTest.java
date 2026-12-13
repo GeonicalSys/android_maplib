@@ -10,6 +10,33 @@ import java.util.Map;
 import static org.junit.Assert.*;
 
 public class MapRuntimeDiagnosticsTest {
+    @Test public void startupSeparatesManyCountsFromOneLongRead() {
+        Fake fake = new Fake(); MapRuntimeDiagnostics.Engine engine = new MapRuntimeDiagnostics.Engine(fake);
+        MapRuntimeDiagnostics.Trace startup = engine.beginStartup();
+        for (int ms : new int[]{4, 150, 6}) {
+            try (var ignored = engine.startupStep(MapRuntimeDiagnostics.StartupPhase.SQLITE_ROW_COUNT)) {
+                fake.advance(ms);
+            }
+        }
+        try (var ignored = engine.startupStep(MapRuntimeDiagnostics.StartupPhase.SPATIAL_INDEX_READ)) {
+            fake.advance(1300);
+            var snapshot = startup.snapshot();
+            assertEquals("spatial_index_read", snapshot.get("phase"));
+            assertEquals(1300L, snapshot.get("current_segment_ms"));
+            assertEquals(3, ((Map<?,?>)snapshot.get("stage_entries")).get("sqlite_row_count"));
+            assertEquals(150L, ((Map<?,?>)snapshot.get("longest_completed_step_ms")).get("sqlite_row_count"));
+            assertEquals(160L, ((Map<?,?>)snapshot.get("stage_ms")).get("sqlite_row_count"));
+        }
+        startup.finish(0, null);
+    }
+
+    @Test public void optionalCheckpointFailureCannotBreakTheMap() {
+        try {
+            MapRuntimeDiagnostics.setCheckpointObserver(stage -> { throw new SecurityException(); });
+            MapRuntimeDiagnostics.checkpoint(MapRuntimeDiagnostics.Checkpoint.RENDER_DETACH);
+        } finally { MapRuntimeDiagnostics.setCheckpointObserver(null); }
+    }
+
     @Test public void startupWatcherRecordsNestedPhaseAndRestoresEnclosingOperation() {
         Fake fake = new Fake();
         MapRuntimeDiagnostics.Engine engine = new MapRuntimeDiagnostics.Engine(fake);

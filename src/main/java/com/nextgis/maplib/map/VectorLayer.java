@@ -836,7 +836,8 @@ public class VectorLayer
 
     public Style getDefaultStyleNoExcept() {
         try {
-            return ((SimpleFeatureRenderer)getRenderer()).getStyle();
+            var renderer = getRenderer();
+            return renderer instanceof SimpleFeatureRenderer ? ((SimpleFeatureRenderer)renderer).getStyle() : null;
         }catch (Exception ex){
             Log.e("style fail", ex.getMessage());
             return null;
@@ -1085,8 +1086,10 @@ public class VectorLayer
         //load vector cache
         mCacheLoaded = false;
 
-//        Log.e("CCACHH","reloadCache mCache.load");
-        mCache.load(new File(mPath, RTREE));
+        try (MapRuntimeDiagnostics.StartupStep ignored =
+                     MapRuntimeDiagnostics.startupStep(MapRuntimeDiagnostics.StartupPhase.SPATIAL_INDEX_READ)) {
+            mCache.load(new File(mPath, RTREE));
+        }
 
         int dbRows = getSqliteTableRowCount();
         int cacheRows = mCache.size();
@@ -1094,7 +1097,10 @@ public class VectorLayer
             HyperLog.w(Constants.TAG, "VectorLayer: " + getName()
                     + " spatial cache count mismatch cache=" + cacheRows
                     + " db=" + dbRows + " - rebuilding");
-            rebuildCache(null, persistLayerConfigAfterRebuild);
+            try (MapRuntimeDiagnostics.StartupStep ignored =
+                         MapRuntimeDiagnostics.startupStep(MapRuntimeDiagnostics.StartupPhase.SPATIAL_INDEX_REBUILD)) {
+                rebuildCache(null, persistLayerConfigAfterRebuild);
+            }
             return;
         }
 
@@ -1546,6 +1552,7 @@ public class VectorLayer
         long rowId;
         try {
             rowId = insertViaSql(db, contentValues, mPath.getName());
+            if (com.nextgis.maplib.util.FieldTrace.active()) com.nextgis.maplib.util.FieldTrace.event("sample.db_insert","layer",getId(),"columns",contentValues.size(),"inserted",rowId!=-1);
         } catch (RuntimeException e) {
             logFeatureInsertFailure("SQL insert failed", contentValues, e);
             return Constants.NOT_FOUND;
@@ -2327,6 +2334,7 @@ public class VectorLayer
 
 
     public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+        if (com.nextgis.maplib.util.FieldTrace.active()) com.nextgis.maplib.util.FieldTrace.event("db.update","layer",getId(),"geometry",values!=null&&values.containsKey(FIELD_GEOM));
         int type = mUriMatcher.match(uri);
         boolean syncAttachment = this instanceof NGWVectorLayer && (type == TYPE_ATTACH || type == TYPE_ATTACH_ID);
         if (type != TYPE_TABLE && type != TYPE_FEATURE && !syncAttachment)

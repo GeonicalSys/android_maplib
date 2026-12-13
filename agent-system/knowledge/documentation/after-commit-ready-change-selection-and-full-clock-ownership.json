@@ -21,6 +21,8 @@
       "value": [
         "## Готовые изменения и подтверждение полного проекта",
         "",
+        "При первом открытии базы LegacyUploadStore связывает старые операции с UUID и сохраняет снимки в границах этой базы. NGWVectorLayer обрабатывает их по LegacyUploadRecovery. Повтор ограничен по времени, завершение принятой операции возобновляет перенос файлов. При невозможности проверить полное совпадение разрешена отдельная копия с сохранением чужих записей. Фотография сравнивается по содержимому. Решение сохранить оригинал при спорном удалении отличается от подтверждённой доставки. Описанные далее ограничения обычной сверки не задают границу для старого долга.",
+        "",
         "NGWVectorLayer публикует owning-map onLocalChangesCommitted только после commit,",
         "включая снятие TEMP/NOT_SYNC после Save. Нижняя библиотека не зависит от scheduler",
         "maplibui. Готовая выборка FeatureChanges исключает отдельные Save-флаги всего",
@@ -40,10 +42,15 @@
         "полей не требует удаления или перезагрузки накопленных объектов. Обычная",
         "числовая сериализация SQLite NULL как0 сохранена; бизнес-поля не фильтруются.",
         "",
-        "Legacy226 не сохраняла UUID или исход сетевой попытки. Такая новая точка",
-        "автоматически не отправляется повторно: пользователь явно сверяет объект",
-        "с исходным сервером. Список совпадений помогает выбору, но не доказывает",
-        "identity или отсутствие прежней отправки. Явная привязка существующего ID",
+        "Legacy226 не сохраняла UUID или исход сетевой попытки. Для подтверждённого",
+        "dynamic.field_points без транзакции FieldUploadRecovery проверяет количество,",
+        "уникальные ID, геометрию и отправленные поля. Если совпали несколько точек,",
+        "для подтверждения и отправки фото используется наибольший совпавший ID.",
+        "Серверные записи и истории сохраняются. Повтор создания возможен при доказанном",
+        "отсутствии совпадений в полной выдаче без фильтра. Для вложения нужны",
+        "подтверждённый родитель, согласованные списки и сверка содержимого по SHA-256.",
+        "Расхождения сохраняют данные и очередь для следующей проверки. Ограниченный",
+        "ручной поиск остаётся подсказкой. Явная привязка существующего ID",
         "сохраняет текущие локальные атрибуты и геометрию отдельным CHANGED UUID до",
         "ACCEPTED/remap; frozen ACK исходной create не поглощает эту правку.",
         "Коллизии локальных строк, вложений и файлов не разрешаются слиянием.",
@@ -85,6 +92,23 @@
     "view-path": {
       "role": "ordinary_markdown_address",
       "value": "docs/README.md"
+    },
+    "planning-links": {
+      "role": "planning_link_history",
+      "value": [
+        {
+          "kind": "planning-link",
+          "action": "add",
+          "owner": "android_projects/android_gisapp/maplib",
+          "consumer": "lisa:maplib:contract:after-commit-ready-change-selection-and-full-clock-ownership",
+          "provider": "lisa:desktop:resource:ngw-postgis-history-schema",
+          "meaning": "Automatic recovery of a plain field point or attachment creation depends on verified PostGIS metadata, the field_points geometry and the exact server-managed history fields.",
+          "condition": "SYNC-03 on dynamic.field_points with an unresolved outbox creation and no transaction receipt",
+          "source": "src/main/java/com/nextgis/maplib/map/NGWVectorLayer.java resolveFieldCreate and fieldReviewAllowed; util/LisaHistoryFields.java fromResourceMetadata; plugins/stand_project/history_migration.py FIELD_LAYER_TABLES",
+          "record_id": "lisa:maplib:contract:after-commit-ready-change-selection-and-full-clock-ownership",
+          "link_id": "8e6daae1e3caa69ca5359a3ea15fba29e7eb5800d24df5d7baa805c2139b5b5f"
+        }
+      ]
     }
   },
   "id": "lisa:maplib:contract:after-commit-ready-change-selection-and-full-clock-ownership",

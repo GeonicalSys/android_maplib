@@ -217,6 +217,9 @@ public class SyncAdapter
                 if (null != mapContentProviderHelper) {
                     Log.d("SSYNC", "mapContentProviderHelper!=null start sync");
 
+                    java.util.Map<com.nextgis.maplib.map.LayerGroup, org.json.JSONObject> projects =
+                            CollectorProjectCompositionSync.prepareDistricts(
+                                    getContext(), account, mapContentProviderHelper);
                     sync(account, mapContentProviderHelper, authority, syncResult, bundle);
                     if (!isCanceled()
                             && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
@@ -224,8 +227,8 @@ public class SyncAdapter
                                 account, mapContentProviderHelper, authority, syncResult,
                                 bundle != null && bundle.getBoolean(EXTRA_RECHECK_SKIPPED, false));
                         if (!isCanceled()) {
-                            CollectorProjectCompositionSync.runApplyForAccount(
-                                    getContext(), account, mapContentProviderHelper);
+                            CollectorProjectCompositionSync.applyPrepared(
+                                    getContext(), account, mapContentProviderHelper, projects);
                         }
                     }
                 } else {

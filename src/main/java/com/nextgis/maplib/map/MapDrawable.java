@@ -600,17 +600,35 @@ public class MapDrawable
     }
 
     public void setMaplibreMap(final MapLibreMap maplibreMap){
-        if (this.maplibreMap.get() != maplibreMap) closeSqliteVectorSourcesBeforeDetach();
+        if (this.maplibreMap.get() != maplibreMap) {
+            closeSqliteVectorSourcesBeforeDetach();
+            locationSource = null;
+        }
         this.maplibreMap = new WeakReference<>(maplibreMap);
         bindVisibleLineLabels();
     }
 
     public void setMaplibreMapView(final org.maplibre.android.maps.MapView maplibreMapView){
-        if (this.maplibreMapView.get() != maplibreMapView) closeSqliteVectorSourcesBeforeDetach();
+        if (this.maplibreMapView.get() != maplibreMapView) {
+            closeSqliteVectorSourcesBeforeDetach();
+            // Never pair a new view with the previous native projection during getMapAsync.
+            this.maplibreMap = new WeakReference<>(null);
+            locationSource = null;
+        }
         if (maplibreMapView == null) setRenderMemoryWatchActive(false);
         this.maplibreMapView = new WeakReference<>(maplibreMapView);
         bindVisibleLineLabels();
 
+    }
+
+    public void detachRenderer(MapView retiring) {
+        if (retiring == null || maplibreMapView.get() != retiring) return;
+        setMaplibreMapView(null);
+    }
+
+    private MapLibreMap liveLocationMap() {
+        MapView owner = maplibreMapView.get();
+        return owner == null || owner.isDestroyed() ? null : maplibreMap.get();
     }
 
 
@@ -839,6 +857,14 @@ public class MapDrawable
     // change feature id at map objects - features // objects
     public void changeFeatureId(Long oldFeatureId, Long newFeatureId, int layerId){
 
+        if (com.nextgis.maplib.util.FieldTrace.active() && oldFeatureId!=null && newFeatureId!=null) {
+            ILayer owner=getLayerById(layerId);
+            long op=com.nextgis.maplib.util.FieldTrace.watched(owner,oldFeatureId);
+            if (op!=0) {
+                com.nextgis.maplib.util.FieldTrace.watch(owner,newFeatureId,op);
+                com.nextgis.maplib.util.FieldTrace.event("map.remap","op",op,"row",oldFeatureId,"remote",newFeatureId);
+            }
+        }
         String oldFeatureIdString = String.valueOf(oldFeatureId);
         String newFeatureIdString = String.valueOf(newFeatureId);
         boolean remappedSqliteEdit = Objects.equals(sqliteEditingLayerId, layerId)
@@ -2791,6 +2817,7 @@ public class MapDrawable
      * a full style reload (e.g. app resume). Always resolve from the live {@link Style}.
      */
     private void syncUserLocationSourceFromStyle(@Nullable Style style) {
+        locationSource = null;
         if (style == null) {
             return;
         }
@@ -3137,12 +3164,22 @@ public class MapDrawable
 
     @Override
     public boolean onMapLongClick(@NonNull LatLng latLng) {
+        if (com.nextgis.maplib.util.FieldTrace.active()) {
+            long op=com.nextgis.maplib.util.FieldTrace.tap();
+            com.nextgis.maplib.util.FieldTrace.event("map.tap_wgs84","op",op,"lat",latLng.getLatitude(),"lon",latLng.getLongitude());
+            try {
+                org.maplibre.android.camera.CameraPosition view = maplibreMap.get().getCameraPosition();
+                if (view.target!=null) com.nextgis.maplib.util.FieldTrace.event("map.camera","op",op,"lat",view.target.getLatitude(),
+                        "lon",view.target.getLongitude(),"zoom",view.zoom,"tilt",view.tilt,"bearing",view.bearing);
+            } catch (RuntimeException ignored) { com.nextgis.maplib.util.FieldTrace.event("warning.camera_unavailable"); }
+        }
         // ask mapFragment for selection// state
         // map
         PointF clickPoint = maplibreMap.get().getProjection().toScreenLocation(latLng);
         GeoEnvelope clickeEnelope = getClickEnelope(clickPoint);
 
         boolean result = mapContext.get().processMapLongClick(clickeEnelope, clickPoint);
+        com.nextgis.maplib.util.FieldTrace.event("map.long_click_result","handled",result);
         if (result && mapContext.get()!= null)
             mapContext.get().setLongLongClickProcesses(true);
         return false;
@@ -4425,6 +4462,7 @@ public class MapDrawable
 
         if (editingObject != null) {
             editingObject.finishCreateNewFeature(newFeatureID);
+            tracePublishedPoint(layer,newFeatureID,editingObject.editingFeature);
 
             boolean ruleStyle = false;
             if (layer.getRenderer() instanceof RuleFeatureRenderer) { // feature render
@@ -4488,6 +4526,18 @@ public class MapDrawable
     }
 
 
+    private static void tracePublishedPoint(VectorLayer layer,long row,org.maplibre.geojson.Feature rendered) {
+        long op=com.nextgis.maplib.util.FieldTrace.watched(layer,row);
+        if (op==0 || rendered==null) return;
+        try {
+            if (rendered.geometry() instanceof Point) {
+                Point point=(Point)rendered.geometry();
+                com.nextgis.maplib.util.FieldTrace.event("map.published","op",op,"row",row,
+                        "lon",point.longitude(),"lat",point.latitude());
+            }
+        } catch (RuntimeException ignored) { /* Observing the renderer must not affect it. */ }
+    }
+
     // reload geometry and label props for one feature after attribute edit
     public void reloadFeatureToMaplibre(
             long newFeatureID,
@@ -4495,6 +4545,7 @@ public class MapDrawable
         if (isSqliteVectorLayer(layer.getId())) {
             viewedFeature = readSingleSqliteFeature(layer, newFeatureID);
             refreshSqliteLayer(layer.getId());
+            tracePublishedPoint(layer,newFeatureID,viewedFeature);
             return;
         }
 
@@ -4583,6 +4634,7 @@ public class MapDrawable
         GeoJsonSource targetSource = sourceHashMap.get(layer.getPath().toString());
         if (targetSource != null) {
             setNativeLayerFeatures(targetSource, targetFeatures);
+            tracePublishedPoint(layer,newFeatureID,viewedFeature);
         }
 
         if (layer.getGeometryType() == GTPolygon || layer.getGeometryType() == GTMultiPolygon) {
@@ -4763,7 +4815,7 @@ public class MapDrawable
     /** Applies the host's saved display choice, including before style/source creation. */
     public void setCompassAccuracySectorVisible(boolean visible) {
         showUserHeadingAccuracySector = visible;
-        MapLibreMap map = getMaplibreMap();
+        MapLibreMap map = liveLocationMap();
         Style style = map != null ? map.getStyle() : null;
         if (style == null) return;
         for (String id : new String[]{USER_HEADING_LAYER_ID, USER_HEADING_HALO_LAYER_ID,
@@ -4817,7 +4869,7 @@ public class MapDrawable
         lastUserLocationAccuracyMeters = 0f;
         lastUserHeadingTrueDegrees = Float.NaN;
         lastUserHeadingHalfAngleDegrees = Float.NaN;
-        MapLibreMap map = maplibreMap.get();
+        MapLibreMap map = liveLocationMap();
         if (map == null) return;
         syncUserLocationSourceFromStyle(map.getStyle());
         if (locationSource != null)
@@ -4845,7 +4897,7 @@ public class MapDrawable
     }
 
     private void publishUserLocation() {
-        MapLibreMap map = maplibreMap.get();
+        MapLibreMap map = liveLocationMap();
         if (map == null || lastUserLocationPoint == null) return;
         syncUserLocationSourceFromStyle(map.getStyle());
         if (locationSource == null) return;
@@ -5443,6 +5495,7 @@ public class MapDrawable
     }
 
     public void stoptMeasuring() {
+        com.nextgis.maplib.util.FieldTrace.event("map.measure_stop");
         if (areEditSourcesReadyForCurrentStyle()) {
             hideMarker();
             hideVertex();
@@ -5455,6 +5508,7 @@ public class MapDrawable
     }
 
     public void startMeasuring() {
+        com.nextgis.maplib.util.FieldTrace.event("map.measure_start");
         MapLibreMap map = maplibreMap.get();
         if (map == null || !areEditSourcesReadyForCurrentStyle()) return;
         org.maplibre.android.camera.CameraPosition camera = map.getCameraPosition();

@@ -19,7 +19,16 @@ public final class UploadIdRemap {
     }
     private static boolean owns(File folder, String operation) throws IOException {
         File marker = marker(folder, operation);
-        return marker.isFile() && operation.equals(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
+        return marker.isFile() && marker.length()==operation.length() && !Files.isSymbolicLink(marker.toPath())
+                && operation.equals(new String(Files.readAllBytes(marker.toPath()), StandardCharsets.UTF_8));
+    }
+    /** A prior folder move may have succeeded before SQLite rolled back. It isn't a collision. */
+    public static boolean movedBy(File layer, long oldId, long newId, String operation) {
+        File after = new File(layer,Long.toString(newId));
+        if (new File(layer,Long.toString(oldId)).exists() || !after.isDirectory()
+                || Files.isSymbolicLink(after.toPath())) return false;
+        try { return owns(after,operation); }
+        catch (IOException failure) { throw new SQLiteException("Cannot verify the previous folder move"); }
     }
     public static void files(File layer, long oldId, long newId, String operation) throws IOException {
         if (oldId == newId) return;

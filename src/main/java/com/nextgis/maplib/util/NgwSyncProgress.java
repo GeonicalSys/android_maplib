@@ -487,7 +487,25 @@ public final class NgwSyncProgress {
             intent.putExtra(EXTRA_DETERMINATE, snapshot.determinate);
             intent.putExtra(EXTRA_ACTIVE, snapshot.active);
             intent.setPackage(context.getPackageName());
-            context.sendBroadcast(intent);
+            publishUi(() -> context.sendBroadcast(intent));
+        }
+    }
+
+    /** Only the UI signal is expendable while Android's system process is restarting. */
+    public static boolean publishUi(Runnable signal) {
+        try {
+            signal.run();
+            return true;
+        } catch (RuntimeException error) {
+            Throwable cause = error;
+            for (int i = 0; i < 6 && cause != null; i++, cause = cause.getCause()) {
+                if (cause instanceof android.os.DeadSystemException
+                        || "android.os.DeadSystemRuntimeException".equals(cause.getClass().getName())) {
+                    FieldTrace.event("sync.display_unavailable", "reason", "dead_system");
+                    return false;
+                }
+            }
+            throw error;
         }
     }
 

@@ -186,8 +186,10 @@ public class CollectorResource extends Resource {
 
     private void applyEnvelopeMetadata(JSONObject envelope) {
         String district = NgwResmetaUtil.getResmetaItemString(envelope, "district");
-        if (!TextUtils.isEmpty(district)) {
-            mProjectDistrict = district;
+        JSONObject resmeta = envelope.optJSONObject("resmeta");
+        if (resmeta != null && resmeta.optJSONObject("items") != null) {
+            // A full response overrides the earlier search entry, including removal.
+            mProjectDistrict = TextUtils.isEmpty(district) ? null : district;
             HyperLog.d(Constants.TAG, "CollectorResource \"" + getName() + "\" resmeta district="
                     + mProjectDistrict);
         }

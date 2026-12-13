@@ -40,6 +40,7 @@ public class LocalChangesCommitTest {
             assertTrue(root.mkdirs());
             map = new TestMap(app, new File(root, "map.ngm"));
             layer = new TestLayer(app, new File(root, "field_points"));
+            layer.setAccountName("synthetic-commit-account");
             map.addLayer(layer); layer.beginBulkImport();
             layer.create(GeoConstants.GTPoint, Collections.singletonList(new Field(GeoConstants.FTString, "name", "Name")));
             layer.endBulkImport(); layer.setSyncType(Constants.SYNC_ALL);
@@ -53,8 +54,18 @@ public class LocalChangesCommitTest {
         }
         @Override public void close() { map.dispose(); }
     }
+    @Test public void unboundLayerRetainsSavedEditWithoutSchedulingARemoteWrite() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.layer.setAccountName(null);
+            assertTrue(f.layer.isRemoteReadOnly());
+            assertTrue(f.insert() >= 0);
+            assertTrue(f.app.notifications.isEmpty());
+            assertEquals(1, FeatureChanges.getChangeCount(f.map.getDatabase(true), f.layer.getChangeTableName()));
+        }
+    }
     @Test public void deliveryIsNotPublishedBeforeCommitAndUsesOwningBackgroundMap() throws Exception {
         try (Fixture f = new Fixture()) {
+            assertFalse(f.layer.isRemoteReadOnly());
             LayerDatabaseTransaction.run(f.map.getDatabase(false), () -> {
                 assertTrue(f.insert() >= 0);
                 assertTrue(f.app.notifications.isEmpty());

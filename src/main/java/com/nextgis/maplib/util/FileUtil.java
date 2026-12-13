@@ -410,9 +410,27 @@ public class FileUtil
             FileUtil.createDir(outputFile.getParentFile());
         }
         try (FileOutputStream fout = new FileOutputStream(outputFile)) {
-            FileUtil.copyStream(zis, fout, buffer,
-                    Math.min(buffer.length, Constants.IO_BUFFER_SIZE));
+            copyArchiveEntry(zis, fout, buffer);
         }
+    }
+
+    /** Inflaters can return a few hundred bytes per read. Use the caller's bounded buffer
+     * to avoid thousands of tiny writes through Android external storage on cold startup. */
+    static void copyArchiveEntry(InputStream input, OutputStream output, byte[] buffer) throws IOException {
+        int capacity = Math.min(buffer.length, Constants.IO_BUFFER_SIZE);
+        if (capacity == 0) throw new IOException("Empty archive buffer");
+        int used = 0;
+        for (;;) {
+            int count = input.read(buffer, used, capacity - used);
+            if (count < 0) break;
+            if (count == 0) throw new IOException("Archive stream made no progress");
+            used += count;
+            if (used == capacity) {
+                output.write(buffer, 0, used);
+                used = 0;
+            }
+        }
+        if (used > 0) output.write(buffer, 0, used);
     }
 
     private static boolean isDigitsOnly(String value) {

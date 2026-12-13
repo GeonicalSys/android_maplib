@@ -18,6 +18,7 @@ public final class UploadOperationJournal {
     private static final String[] METADATA = {"operation_id", "layer", "change_id", "feature_id", "attach_id",
             "operation", "target", "boundary", "state", "remote_id", "reason", "updated"};
     private static final String LEGACY_COLUMNS = "operation_id,layer,change_id,feature_id,attach_id,operation,target,payload,boundary,state,remote_id,reason,updated";
+    public static final String PRESERVED = "preserved";
     public static final String SENDING = "sending", UNCERTAIN = "uncertain",
             ACCEPTED = "accepted", CONFIRMED = "confirmed", REJECTED = "rejected",
             LOCAL_MISSING = "local_missing", RETRY_ALLOWED = "retry_allowed", READ_FAILED="read_failed",
@@ -293,6 +294,18 @@ public final class UploadOperationJournal {
             throw new SQLiteException("Upload receipt is missing");
     }
 
+    /** An old metadata-only update may need a separate attachment on a field copy.
+     * Extend its evidence with the original file hash, keeping its original metadata. */
+    static void completeFileSnapshot(SQLiteDatabase db, Entry entry, String payload) {
+        if (!db.inTransaction() || !LegacyUploadStore.contains(db, entry.layer, entry.id))
+            throw new SQLiteException("An upgrade snapshot is required");
+        ContentValues row = new ContentValues();
+        row.put("payload", payload);
+        if (db.update(TABLE, row, "layer=? AND operation_id=? AND target=? AND payload=? AND state=?",
+                new String[]{entry.layer,entry.id,entry.target,entry.payload,entry.state}) != 1)
+            throw new SQLiteException("Attachment snapshot changed");
+    }
+
     /** Rejected requests can be retried; 5xx or a missing response cannot prove non-creation. */
     public static void httpFailure(SQLiteDatabase db, Entry entry, int status) {
         boolean rejected = status == 400 || status == 401 || status == 403 || status == 404
@@ -307,8 +320,10 @@ public final class UploadOperationJournal {
 
     public static void acknowledge(SQLiteDatabase db,String changes,Entry entry,long featureId,long attachmentId) {
         LayerDatabaseTransaction.run(db,()->{
-            FeatureChanges.acknowledgeRecord(db,changes,entry.changeId,entry.id);
-            if(entry.operation.startsWith("attachment_"))
+            int count = FeatureChanges.acknowledgeRecord(db,changes,entry.changeId,entry.id);
+            if (LegacyUploadStore.contains(db,entry.layer,entry.id)) {
+                if (count != 1) throw new SQLiteException("Upgrade acknowledgement no longer owns its row");
+            } else if(entry.operation.startsWith("attachment_"))
                 FeatureChanges.acknowledgeChangedAttachments(db,changes,featureId,attachmentId,entry.acknowledgedChanges);
             else FeatureChanges.acknowledgeChangedOperations(db,changes,featureId,entry.acknowledgedChanges);
             state(db,entry,CONFIRMED,attachmentId>=0?attachmentId:featureId,"server_confirmed");return null;

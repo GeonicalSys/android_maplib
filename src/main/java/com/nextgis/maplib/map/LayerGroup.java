@@ -69,6 +69,19 @@ public class LayerGroup
     protected GISDisplay   mDisplay;
     protected OnAllLayersAddedListener mOnAllLayersAddedListener;
     protected String       mCollectorDistrict;
+    private transient boolean mDistrictUnconfirmed;
+
+    public void setDistrictUnconfirmed(boolean value) { mDistrictUnconfirmed = value; }
+
+    static LayerGroup collectorOwner(ILayer layer) {
+        for (ILayer current = layer; current instanceof Table; current = ((Table)current).getParent()) {
+            if (current instanceof LayerGroup && ((LayerGroup)current).getCollectorProjectMetadata() != null)
+                return (LayerGroup)current;
+        }
+        return null;
+    }
+
+    boolean districtUnconfirmed() { return mDistrictUnconfirmed; }
     protected CollectorProjectMetadata mCollectorProjectMetadata;
 
 
@@ -85,7 +98,9 @@ public class LayerGroup
     }
 
     public void setCollectorDistrict(String collectorDistrict) {
-        mCollectorDistrict = TextUtils.isEmpty(collectorDistrict) ? null : collectorDistrict.trim();
+        mCollectorDistrict = collectorDistrict == null || collectorDistrict.trim().isEmpty()
+                ? null : collectorDistrict.trim();
+        if (mCollectorProjectMetadata != null) mCollectorProjectMetadata.updateDistrict(mCollectorDistrict);
         HyperLog.d(Constants.TAG, NGWVectorLayer.LOG_DISTRICT_FILTER + " group=\"" + getName()
                 + "\" setCollectorDistrict="
                 + (mCollectorDistrict != null ? mCollectorDistrict : "<cleared>"));
@@ -109,14 +124,14 @@ public class LayerGroup
     }
 
     /**
-     * Walks parent {@link LayerGroup} chain for the nearest non-empty {@link #getCollectorDistrict()}.
+     * Walks the parent chain up to the owning project, including an explicitly unfiltered owner.
      */
     public static String findCollectorDistrict(ILayer layer) {
         ILayer current = layer;
         while (current != null) {
             if (current instanceof LayerGroup) {
                 String district = ((LayerGroup) current).getCollectorDistrict();
-                if (!TextUtils.isEmpty(district)) {
+                if (!TextUtils.isEmpty(district) || ((LayerGroup) current).getCollectorProjectMetadata() != null) {
                     return district;
                 }
             }
@@ -810,6 +825,7 @@ public class LayerGroup
     {
         super.fromJSON(jsonObject);
 
+        mCollectorProjectMetadata = null;
         if (jsonObject.has(JSON_COLLECTOR_DISTRICT_KEY) && !jsonObject.isNull(JSON_COLLECTOR_DISTRICT_KEY)) {
             setCollectorDistrict(jsonObject.optString(JSON_COLLECTOR_DISTRICT_KEY, null));
         } else {

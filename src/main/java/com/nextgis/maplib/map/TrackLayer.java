@@ -167,7 +167,10 @@ public class TrackLayer
             CONTENT_ITEM_TYPE = "vnd.android.cursor.item/vnd." + mAuthority + "." + TABLE_TRACKS;
         }
 
-        initDB();
+        try (var ignored = com.nextgis.maplib.util.MapRuntimeDiagnostics.startupStep(
+                com.nextgis.maplib.util.MapRuntimeDiagnostics.StartupPhase.TRACK_STORAGE)) {
+            initDB();
+        }
 
         mLayerType = Constants.LAYERTYPE_TRACKS;
         mRenderer = new TrackRenderer(this);
@@ -208,6 +211,8 @@ public class TrackLayer
 
     public void reloadTracks(int mode)
     {
+        com.nextgis.maplib.util.MapRuntimeDiagnostics.checkpoint(
+                com.nextgis.maplib.util.MapRuntimeDiagnostics.Checkpoint.TRACK_READ);
         String[] proj = new String[] {FIELD_ID};
         String selection =
                 FIELD_VISIBLE + " = 1 AND " + FIELD_END + " IS NOT NULL AND " + FIELD_END +
@@ -452,6 +457,7 @@ public class TrackLayer
                     values.put(FIELD_COLOR, TrackColorPalette.nextColor(new java.util.Random(), previous));
                 }
                 id = mSQLiteDatabase.insertOrThrow(TABLE_TRACKS, null, values);
+                com.nextgis.maplib.util.FieldTrace.event("track.created","ok",id>=0);
                 inserted = ContentUris.withAppendedId(mContentUriTracks, id);
                 break;
             case TYPE_TRACKPOINTS:

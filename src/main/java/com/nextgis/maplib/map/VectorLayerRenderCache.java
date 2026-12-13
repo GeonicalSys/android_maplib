@@ -357,14 +357,16 @@ public final class VectorLayerRenderCache {
     }
 
     static String styleFingerprint(VectorLayer layer) {
+        // Older styled GeoJSON and PBF carried flattened labels. Geometry shells are reusable.
+        final String version = "label-lines-v2:";
         try {
             IRenderer ir = layer.getRenderer();
             if (ir instanceof IJSONStore) {
-                return ((IJSONStore) ir).toJSON().toString();
+                return version + ((IJSONStore) ir).toJSON().toString();
             }
         } catch (JSONException ignored) {
         }
-        return "";
+        return version;
     }
 
     @Nullable

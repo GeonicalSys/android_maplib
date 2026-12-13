@@ -89,6 +89,7 @@ public final class ProjectSyncState {
     }
 
     public static boolean markComplete(Context context, String path, long time) {
+        FieldTrace.event("sync.completion_requested","at",time);
         if (path == null || time <= 0) return false;
         try {
             String project = key(path);

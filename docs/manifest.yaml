@@ -461,7 +461,11 @@ key_components:
     existing PUSH IO and report known SYNC_NONE metadata/count HTTP failures without changing UNKNOWN/zero→KEEP; initial feature
     IOException and metadata NGException retain typed HTTP provenance and their original diagnostic/catch/retry boundaries.
     REL-03 replaces full-pull heap ID sets with a disk index, bounds remote/local feature hydration and stages, and uses existing
-    whole-layer backup for plans above512 IDs.
+    whole-layer backup for plans above512 IDs. SYNC-03 uses FieldUploadRecovery for verified field points and photo associations.
+    Compare complete selections and immutable payloads before a new POST. Distinct server IDs and their histories survive.
+    For unresolved creates, use the greatest exact match for pending photos. A disputed operation retains its queued data.
+    On version 230 recover the original UUID cohort via LegacyUploadStore and LegacyUploadRecovery without requiring LISA
+    history, preserving later versions and pending attachment stages.
 - path: maplib/src/main/java/com/nextgis/maplib/util/NgwSyncNoneReloadDecision.java
   responsibility: Pure KEEP/RELOAD policy for SYNC_NONE count comparison; server count <= 0 keeps local data.
 - path: maplib/src/main/java/com/nextgis/maplib/util/NgwFeatureCountParser.java
@@ -540,7 +544,8 @@ key_components:
 - path: maplib/src/main/java/com/nextgis/maplib/util/LisaCatalog.java
   responsibility: Parse NGW search and children JSON for the shared lisa catalog key and collector_project entries.
 - path: maplib/src/main/java/com/nextgis/maplib/util/LisaCatalogLookup.java
-  responsibility: Look up keyname lisa by search then subtree walk and list collector projects under that group.
+  responsibility: List readable Collector projects across folders under the selected account via paged search, legacy arrays
+    or a cycle-safe group walk. Verify type and ID on project fetch.
 - path: maplib/src/main/java/com/nextgis/maplib/datasource/ngw/ResourceGroup.java
   responsibility: Load one target NGW resource and resolve QGIS style URLs to their parent layer. Expose immutable per-invocation
     child load outcome so failed requests differ from successful empty lists; retain legacy void API, sorting, cache and parcel

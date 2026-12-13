@@ -24,7 +24,7 @@
 apply plugin: 'com.android.library'
 apply plugin: 'org.jetbrains.kotlin.android'
 
-def productionVersionName = '3.1.2.35'
+def productionVersionName = '3.1.2.36'
 def debugVersionName = '3.1.2.23'
 
 android {
@@ -85,6 +85,12 @@ android {
         targetSdk 36
         unitTests.includeAndroidResources = true
     }
+}
+
+// Recycle only the host-side JVM. Robolectric retains multiple Android SDKs across suites.
+// Leave device limits, production memory reserves and the entire test selection intact.
+tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+    forkEvery = 20
 }
 
 dependencies {

@@ -241,12 +241,16 @@ public class MPLFeaturesUtils {
 
 
     static public String getLayerSignatureField(final VectorLayer layer){
-        com.nextgis.maplib.display.Style style = layer.getDefaultStyleNoExcept();
-        if (style!=null){
-            String styleField = ((ITextStyle)style).getField();
-            return TextUtils.isEmpty(styleField)? null : styleField;
-        }
-        return null;
+        return signatureField(layer.getDefaultStyleNoExcept());
+    }
+
+    static String signatureField(com.nextgis.maplib.display.Style style) {
+        String value = style instanceof ITextStyle ? ((ITextStyle)style).getField() : null;
+        return value == null || value.isEmpty() ? null : value;
+    }
+
+    static String labelText(com.nextgis.maplib.display.Style style) {
+        return style instanceof ITextStyle ? ((ITextStyle)style).getText() : null;
     }
 
     static public List<org.maplibre.geojson.Feature> createFeatureListFromTrackLayer(final TrackLayer layer) {
@@ -287,10 +291,12 @@ public class MPLFeaturesUtils {
     private static List<org.maplibre.geojson.Feature> buildFeatureListFromLayer(final VectorLayer layer) {
         List<org.maplibre.geojson.Feature> vectorFeatures = new ArrayList<>();
 
-        String signatureField =  getLayerSignatureField(layer);
+        // Layer insertion can notify the renderer before style assignment. Read one snapshot
+        // and keep its geometry available even when it has no text or style yet.
         com.nextgis.maplib.display.Style layerStyle = layer.getDefaultStyleNoExcept();
-        String styleField = ((ITextStyle) layerStyle).getField();
-        String commonText = ((ITextStyle) layerStyle).getText();
+        String signatureField = signatureField(layerStyle);
+        String styleField = signatureField;
+        String commonText = labelText(layerStyle);
         LabelAttributes labelAttributes = LabelAttributes.fromStyle(layerStyle);
 
         boolean needSignatures = false;
@@ -631,8 +637,8 @@ public class MPLFeaturesUtils {
         if (layerStyle == null) {
             return false;
         }
-        String styleField = ((ITextStyle) layerStyle).getField();
-        String commonText = ((ITextStyle) layerStyle).getText();
+        String styleField = signatureField(layerStyle);
+        String commonText = labelText(layerStyle);
         LabelAttributes labelAttributes = LabelAttributes.fromStyle(layerStyle);
         return !TextUtils.isEmpty(styleField)
                 || !TextUtils.isEmpty(commonText)
@@ -678,17 +684,16 @@ public class MPLFeaturesUtils {
             return;
         }
         int geoType = layer.getGeometryType();
-        String signatureField = getLayerSignatureField(layer);
         com.nextgis.maplib.display.Style layerStyle = layer.getDefaultStyleNoExcept();
-        String styleField = layerStyle != null ? ((ITextStyle) layerStyle).getField() : null;
-        String commonText = layerStyle != null ? ((ITextStyle) layerStyle).getText() : null;
+        String styleField = signatureField(layerStyle);
+        String commonText = labelText(layerStyle);
         LabelAttributes labelAttributes = LabelAttributes.fromStyle(layerStyle);
         boolean ruleStyle = layer.getRenderer() instanceof RuleFeatureRenderer;
         boolean needSignatures = ruleStyle
                 || !TextUtils.isEmpty(styleField)
                 || !TextUtils.isEmpty(commonText)
                 || LabelTemplate.hasTemplate(labelAttributes.getLabelTemplate());
-        String effectiveSignatureField = !TextUtils.isEmpty(styleField) ? styleField : signatureField;
+        String effectiveSignatureField = styleField;
 
         for (Feature feature : features) {
             if (feature == null) {
@@ -722,7 +727,7 @@ public class MPLFeaturesUtils {
     }
 
     @Nullable
-    private static String resolveSignatureText(
+    static String resolveSignatureText(
             com.nextgis.maplib.datasource.Feature ngFeature,
             @Nullable String field,
             @Nullable String commonText,
@@ -814,7 +819,7 @@ public class MPLFeaturesUtils {
             com.nextgis.maplib.datasource.Feature ngFeature,
             Feature feature,
             String commonText){
-        String field = ((ITextStyle) style).getField();
+        String field = signatureField(style);
         String signatureText = resolveSignatureText(
                 ngFeature,
                 field,
@@ -1750,8 +1755,8 @@ public class MPLFeaturesUtils {
 
         // signatures turn on
         if (layerStyle!= null) {
-            String styleField = ((ITextStyle) layerStyle).getField();
-            String styleText = ((ITextStyle) layerStyle).getText();
+            String styleField = signatureField(layerStyle);
+            String styleText = labelText(layerStyle);
 
 //            boolean needSignatures = !TextUtils.isEmpty(styleField) || !TextUtils.isEmpty(styleText);
             // old - if signature always turn on for all layer (vector)
@@ -2187,11 +2192,28 @@ public class MPLFeaturesUtils {
     }
 
     static public String getSpaceCorrectedText(String originalText){
-        return originalText
-                .replace("\u00A0", " ")      //
-                .replace("\u2009", " ")      // thin space
-                .replaceAll("\\s+", " ")     //
-                .trim();
+        if (originalText == null || originalText.isEmpty()) return "";
+        // Trim blank edges after substitution (an optional second field can be empty).
+        // Collapse horizontal spacing only. Preserve intentional line breaks inside a label.
+        StringBuilder text = new StringBuilder(originalText.length());
+        int breaks = 0;
+        boolean space = false;
+        for (int i=0; i<originalText.length(); i++) {
+            char c = originalText.charAt(i);
+            if (c == '\n' || c == '\r' || c == '\u2028' || c == '\u2029') {
+                if (c == '\r' && i+1 < originalText.length() && originalText.charAt(i+1) == '\n') i++;
+                if (text.length() > 0) breaks++;
+                space = false;
+            } else if (Character.isWhitespace(c) || Character.isSpaceChar(c)) {
+                space = text.length() > 0 && breaks == 0;
+            } else {
+                while (breaks > 0) { text.append('\n'); breaks--; }
+                if (space) text.append(' ');
+                space = false;
+                text.append(c);
+            }
+        }
+        return text.toString();
     }
 
 

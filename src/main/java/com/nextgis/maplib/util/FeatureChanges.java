@@ -248,8 +248,25 @@ public class FeatureChanges
                     || ((featureOperation & CHANGE_OPERATION_ATTACH) != 0
                     && (attachOperation & CHANGE_OPERATION_CHANGED) != 0 && (attachOperation & CHANGE_OPERATION_NEW) == 0)) {
                 ensureOperationIdentity(db, tableName);
+                long later = -1;
+                boolean upgraded = false;
+                String layer = tableName.endsWith(CHANGES_NAME_POSTFIX)
+                        ? tableName.substring(0,tableName.length()-CHANGES_NAME_POSTFIX.length()) : tableName;
+                try (Cursor rows = db.query(tableName,new String[]{FIELD_ID,OPERATION_UUID},selection,
+                        null,null,null,FIELD_ID)) {
+                    while (rows.moveToNext()) {
+                        if (LegacyUploadStore.contains(db,layer,rows.getString(1))) upgraded = true;
+                        else later = rows.getLong(0);
+                    }
+                }
+                if (upgraded && later < 0) {
+                    ContentValues saved = new ContentValues(values);
+                    saved.remove(FIELD_ID);
+                    saved.remove(OPERATION_UUID);
+                    return insert(db,tableName,saved);
+                }
                 ContentValues next = new ContentValues(); next.put(OPERATION_UUID, java.util.UUID.randomUUID().toString());
-                db.update(tableName, next, selection, null);
+                db.update(tableName,next,FIELD_ID+"=?",new String[]{Long.toString(later)});
             }
             return res;
         }
@@ -406,7 +423,7 @@ public class FeatureChanges
     }
 
     /** Save flags live in separate rows: exclude every edit belonging to a held feature/attachment. */
-    private static String getReadySelectionForSync(String tableName) {
+    static String getReadySelectionForSync(String tableName) {
         String table = "\"" + tableName.replace("\"", "\"\"") + "\"";
         int held = CHANGE_OPERATION_TEMP | CHANGE_OPERATION_NOT_SYNC;
         return getSelectionForSync()

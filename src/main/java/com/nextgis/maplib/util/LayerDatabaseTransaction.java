@@ -46,11 +46,14 @@ public final class LayerDatabaseTransaction {
     public static final class Scope implements AutoCloseable {
         private final State state;
         private boolean successful, closed;
+        private final long diagnosticId = FieldTrace.next();
+        private final long began = diagnosticId==0 ? 0 : android.os.SystemClock.elapsedRealtime();
         private Scope(SQLiteDatabase db) {
             if (db.inTransaction()) throw new IllegalStateException("Transaction already active");
             state = new State(db, ACTIVE.get());
             db.beginTransaction();
             ACTIVE.set(state);
+            if (diagnosticId!=0) FieldTrace.event("db.begin","op",diagnosticId);
         }
         public void setSuccessful() {
             if (state.failed) throw new IllegalStateException("A nested mutation failed");
@@ -62,6 +65,8 @@ public final class LayerDatabaseTransaction {
             closed = true;
             try {
                 state.db.endTransaction();
+                if (diagnosticId!=0) FieldTrace.event(successful?"db.commit":"db.rollback","op",diagnosticId,
+                        "duration",android.os.SystemClock.elapsedRealtime()-began);
             } finally {
                 if (state.previous == null) ACTIVE.remove(); else ACTIVE.set(state.previous);
             }

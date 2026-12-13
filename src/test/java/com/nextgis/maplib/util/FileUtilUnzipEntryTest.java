@@ -22,6 +22,40 @@ public class FileUtilUnzipEntryTest {
     @Rule
     public TemporaryFolder temporaryFolder = new TemporaryFolder();
 
+    @Test public void shortInflaterReadsWriteWholeBlocksAndPreserveEveryByte() throws Exception {
+        byte[] source = new byte[2 * Constants.IO_BUFFER_SIZE + 713];
+        new java.util.Random(230).nextBytes(source);
+        ByteArrayInputStream chunks = new ByteArrayInputStream(source) {
+            @Override public synchronized int read(byte[] data, int start, int count) {
+                return super.read(data, start, Math.min(97, count));
+            }
+        };
+        int[] writes = {0};
+        ByteArrayOutputStream target = new ByteArrayOutputStream() {
+            @Override public synchronized void write(byte[] data, int start, int count) {
+                writes[0]++;
+                super.write(data,start,count);
+            }
+        };
+        FileUtil.copyArchiveEntry(chunks,target,new byte[Constants.IO_BUFFER_SIZE]);
+        assertEquals(3,writes[0]);
+        org.junit.Assert.assertArrayEquals(source,target.toByteArray());
+    }
+
+    @Test public void emptyAndExactBlockEntriesNeverShareTailBytes() throws Exception {
+        File directory = temporaryFolder.newFolder("separate");
+        byte[] buffer = new byte[1024];
+        for (int count : new int[]{1024, 1025, 0, 1}) {
+            String data = "x".repeat(count);
+            String name = "mapnik/1/0/" + count + ".png";
+            try (ZipInputStream input = entryStream(name,data)) {
+                FileUtil.unzipEntry(input,input.getNextEntry(),buffer,directory);
+            }
+            org.junit.Assert.assertArrayEquals(data.getBytes(StandardCharsets.UTF_8),
+                    Files.readAllBytes(new File(directory,"1/0/"+count+".tile").toPath()));
+        }
+    }
+
     @Test
     public void stripsLegacyRootAndKeepsOutputInsideDestination() throws Exception {
         File output = temporaryFolder.newFolder("tiles");

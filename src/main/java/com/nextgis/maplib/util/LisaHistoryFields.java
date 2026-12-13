@@ -46,14 +46,16 @@ public final class LisaHistoryFields {
     private final String serverUrl;
     private final long resourceId;
     private final int resourceSrs;
+    private final boolean fieldPoints;
     private final String fieldTypesJson;
 
     private LisaHistoryFields(String accountName, String serverUrl, long resourceId,
-            int resourceSrs, String fieldTypesJson) {
+            int resourceSrs, String fieldTypesJson, boolean fieldPoints) {
         this.accountName = accountName;
         this.serverUrl = serverUrl;
         this.resourceId = resourceId;
         this.resourceSrs = resourceSrs;
+        this.fieldPoints = fieldPoints;
         this.fieldTypesJson = fieldTypesJson;
     }
 
@@ -107,10 +109,12 @@ public final class LisaHistoryFields {
         }
         return verified > 0
                 ? new LisaHistoryFields(accountName, serverUrl, resourceId,
-                        NgwFeatureData.resourceSrs(meta), new JSONObject(fieldTypes).toString()) : null;
+                        NgwFeatureData.resourceSrs(meta), new JSONObject(fieldTypes).toString(),
+                        "field_points".equals(postgis.opt("table")) && "POINT".equals(postgis.opt("geometry_type"))) : null;
     }
 
     public int resourceSrs() { return resourceSrs; }
+    public boolean isFieldPoints() { return fieldPoints; }
     public String fieldTypesJson() { return fieldTypesJson; }
 
     public boolean matchesTarget(String accountName, String serverUrl, long resourceId) {

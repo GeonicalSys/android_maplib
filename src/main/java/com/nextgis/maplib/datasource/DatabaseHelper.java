@@ -78,6 +78,22 @@ public class DatabaseHelper
 
     }
 
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        if (owner != null && !db.isReadOnly()) {
+            // Same database version as 229. Each workspace crosses this boundary independently,
+            // including a previously unopened workspace and a project restored from an archive.
+            try {
+                com.nextgis.maplib.util.LegacyUploadStore.capture(db);
+            } catch (android.database.sqlite.SQLiteFullException full) {
+                // Capture is transactional. Reading the user's map still has to work when
+                // the disk is full. Every outbound path retries capture before any HTTP.
+                android.util.Log.w("DatabaseHelper","Queue protection deferred: no free storage");
+            }
+        }
+    }
+
 
     /**
      * is called whenever the app is upgraded and launched and the database version is not the same
