@@ -33,7 +33,7 @@ class ReportGuardTests(unittest.TestCase):
     def write(self, path, text):
         p = self.root/path
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text(text, encoding='utf-8')
+        p.write_text(text, encoding='utf-8', newline='\n')
 
     def commit(self):
         self.git('add', '.')
@@ -82,13 +82,13 @@ class ReportGuardTests(unittest.TestCase):
 
     def test_unquoted_colon_is_rejected(self):
         path = self.card('old')
-        raw = (self.root/path).read_text(encoding='utf-8').replace('why: ', 'why: Причина: ')
+        raw = (self.root/path).read_bytes().decode('utf-8').replace('why: ', 'why: Причина: ')
         self.write(path, raw)
         self.assertFalse(self.check(schema_only=True)['ok'])
 
     def test_duplicate_yaml_key_is_rejected(self):
         path = self.card('old')
-        raw = (self.root/path).read_text(encoding='utf-8').replace('kind: user', 'kind: user\nkind: internal')
+        raw = (self.root/path).read_bytes().decode('utf-8').replace('kind: user', 'kind: user\nkind: internal')
         self.write(path, raw)
         self.assertIn('duplicate YAML key', '\n'.join(self.check(schema_only=True)['errors']))
 
@@ -180,7 +180,7 @@ class ReportGuardTests(unittest.TestCase):
         command('config', 'user.name', 'Report test')
         command('config', 'user.email', 'test@example.invalid')
         command('config', 'commit.gpgsign', 'false')
-        (child/'source.py').write_text('old\n', encoding='utf-8')
+        (child/'source.py').write_text('old\n', encoding='utf-8', newline='\n')
         command('add', '.')
         command('commit', '-qm', 'child')
         self.git('-c', 'protocol.file.allow=always', 'submodule', 'add', str(child), 'nested')
@@ -190,12 +190,12 @@ class ReportGuardTests(unittest.TestCase):
 
     def test_dirty_submodule_is_not_parent_pin_change(self):
         child = self.submodule()
-        (child/'source.py').write_text('changed in another owner\n', encoding='utf-8')
+        (child/'source.py').write_text('changed in another owner\n', encoding='utf-8', newline='\n')
         self.assertTrue(self.check()['ok'])
 
     def test_staged_submodule_pin_requires_card(self):
         child = self.submodule()
-        (child/'source.py').write_text('new\n', encoding='utf-8')
+        (child/'source.py').write_text('new\n', encoding='utf-8', newline='\n')
         subprocess.check_output(['git', '-C', str(child), 'add', '.'])
         subprocess.check_output(['git', '-C', str(child), '-c', 'commit.gpgsign=false',
                                  '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
