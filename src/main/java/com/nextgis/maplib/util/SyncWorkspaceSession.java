@@ -31,6 +31,17 @@ public final class SyncWorkspaceSession implements AutoCloseable {
     public interface Observer {
         void observe(ILayer layer, String phase, int status, String requestId, int attempt, Throwable error);
         default void confirmed(ILayer layer, String kind, long feature, long attachment) { }
+        default void plan(ILayer layer, android.database.sqlite.SQLiteDatabase db, String table) { }
+    }
+
+    public static void plan(ILayer layer, android.database.sqlite.SQLiteDatabase db, String table) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.plan(layer, db, table);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(Constants.TAG, "Synchronization plan unavailable");
+        }
     }
 
     /** Counts only acknowledged queue entries. Keep local row IDs out of network diagnostics. */

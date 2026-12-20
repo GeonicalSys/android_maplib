@@ -71,7 +71,41 @@ public final class UploadOperationJournal {
         }
         @Override public void close() {IN_FLIGHT.remove(key);}
     }
-    public static Flight sending(SQLiteDatabase db,Entry entry) {return new Flight(flightKey(db,entry.layer,entry.id));}
+    public static Flight sending(SQLiteDatabase db,Entry entry) {
+        Flight flight = new Flight(flightKey(db,entry.layer,entry.id));
+        trace(entry.id, SENDING, "");
+        return flight;
+    }
+
+    // Only the persisted random operation key can link retries across processes/log files.
+    // Neither server payloads, exception messages nor user-provided identifiers are log fields.
+    static String safeTransition(String id, String state, String reason) {
+        if (id == null || id.length() != 36) return null;
+        try {
+            if (!UUID.fromString(id).toString().equalsIgnoreCase(id)) return null;
+        } catch (IllegalArgumentException invalid) { return null; }
+        String stage;
+        if (SENDING.equals(state)) stage = "sending";
+        else if (ACCEPTED.equals(state)) stage = "remote_id";
+        else if (CONFIRMED.equals(state)) stage = "local_ack";
+        else if (UNCERTAIN.equals(state)) stage = "reconcile";
+        else if (RETRY_PENDING.equals(state)) stage = "retry_pending";
+        else if (REJECTED.equals(state)) stage = "rejected";
+        else if (RETRY_ALLOWED.equals(state)) stage = "retry_allowed";
+        else if (LOCAL_MISSING.equals(state) || READ_FAILED.equals(state)) stage = "local_block";
+        else return null;
+        String cause = reason != null && reason.matches("http_[1-5][0-9]{2}") ? " " + reason
+                : "response_uncertain".equals(reason) ? " lost_reply"
+                : "upload_preparation_failed".equals(reason) ? " preparation" : "";
+        return "sync.operation id=" + id + " stage=" + stage + cause;
+    }
+
+    private static void trace(String id, String state, String reason) {
+        try {
+            String line = safeTransition(id, state, reason);
+            if (line != null) com.hypertrack.hyperlog.HyperLog.i(Constants.TAG, line);
+        } catch (RuntimeException ignored) { /* Diagnostics cannot break the outbox. */ }
+    }
     public static boolean isInFlight(SQLiteDatabase db,String layer,String id) {return IN_FLIGHT.contains(flightKey(db,layer,id));}
 
     private static boolean exists(SQLiteDatabase db) {
@@ -292,6 +326,8 @@ public final class UploadOperationJournal {
         v.put("updated", System.currentTimeMillis());
         if (db.update(TABLE, v, "operation_id=? AND layer=?", new String[]{entry.id, entry.layer}) != 1)
             throw new SQLiteException("Upload receipt is missing");
+        // This records a journal transition, never a substitute for the committed SQLite receipt.
+        trace(entry.id, state, reason);
     }
 
     /** An old metadata-only update may need a separate attachment on a field copy.

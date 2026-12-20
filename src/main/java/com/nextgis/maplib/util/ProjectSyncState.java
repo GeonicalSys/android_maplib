@@ -25,6 +25,8 @@ public final class ProjectSyncState {
         public final Outcome outcome;
         public final long time;
         public final int created, updated, deleted, attachments, repaired, review;
+        public final long plannedObjects, plannedFiles;
+        public final String problem;
 
         private Attempt(SharedPreferences data, String prefix) {
             time = data.getLong(prefix + "time", 0);
@@ -35,6 +37,10 @@ public final class ProjectSyncState {
             attachments = data.getInt(prefix + "files", 0);
             repaired = data.getInt(prefix + "repaired", 0);
             review = data.getInt(prefix + "review", 0);
+            // Older receipts have no snapshot. Never reconstruct one from today's queue.
+            plannedObjects = data.getLong(prefix + "planned_objects", -1);
+            plannedFiles = data.getLong(prefix + "planned_files", -1);
+            problem = data.getString(prefix + "problem", "");
         }
     }
 
@@ -64,6 +70,40 @@ public final class ProjectSyncState {
         private final java.util.Set<String> repaired = new java.util.HashSet<>();
         private final java.util.Set<String> review = new java.util.HashSet<>();
         private int created, updated, deleted, attachments;
+        private final java.util.Set<String> plannedLayers = new java.util.HashSet<>();
+        private long plannedObjects, plannedFiles;
+        private boolean planFailed;
+        private String problem = "";
+
+        @Override public synchronized void plan(com.nextgis.maplib.api.ILayer layer,
+                android.database.sqlite.SQLiteDatabase db, String table) {
+            plan(layer.getPath().getAbsolutePath(), db, table);
+        }
+
+        synchronized void plan(String layer, android.database.sqlite.SQLiteDatabase db, String table) {
+            if (!plannedLayers.add(layer)) return;
+            String attachment = "(" + Constants.FIELD_OPERATION + " & " + Constants.CHANGE_OPERATION_ATTACH + ")";
+            String upload = "(" + Constants.FIELD_ATTACH_OPERATION + " & " + Constants.CHANGE_OPERATION_NEW + ")!=0";
+            String sql = "SELECT count(DISTINCT CASE WHEN " + attachment + "=0 THEN "
+                    + Constants.FIELD_FEATURE_ID + " END),count(DISTINCT CASE WHEN " + attachment
+                    + "!=0 AND " + upload + " THEN " + Constants.FIELD_FEATURE_ID + "||'/'||"
+                    + Constants.FIELD_ATTACH_ID + " END) FROM \"" + table.replace("\"", "\"\"") + "\" WHERE "
+                    + FeatureChanges.getReadySelectionForSync(table);
+            try (android.database.Cursor cursor = db.rawQuery(sql, null)) {
+                if (!cursor.moveToFirst()) { planFailed = true; return; }
+                plannedObjects += cursor.getLong(0);
+                plannedFiles += cursor.getLong(1);
+            } catch (RuntimeException unavailable) {
+                planFailed = true;
+            }
+        }
+
+        public synchronized void failure(int reasons) {
+            if ("access".equals(problem)) return;
+            if ((reasons & SyncResultUtil.FAILURE_OFFLINE) != 0) problem = "offline";
+            else if ((reasons & SyncResultUtil.FAILURE_SERVER) != 0) problem = "server";
+            else if ((reasons & SyncResultUtil.FAILURE_CONNECT) != 0 && problem.isEmpty()) problem = "connection";
+        }
 
         @Override public synchronized void confirmed(com.nextgis.maplib.api.ILayer layer, String kind, long feature, long attachment) {
             count(layer.getPath().getAbsolutePath(), kind, feature, attachment);
@@ -87,6 +127,9 @@ public final class ProjectSyncState {
                 int status, String request, int attempt, Throwable error) {
             if ("policy_repaired".equals(phase)) repaired.add(layer.getPath().getAbsolutePath());
             if ("review_required".equals(phase)) review.add(layer.getPath().getAbsolutePath());
+            if (status == 401 || status == 403) problem = "access";
+            else if (status >= 500 && status <= 599) failure(SyncResultUtil.FAILURE_SERVER);
+            else if (error instanceof IOException || status == 0) failure(SyncResultUtil.FAILURE_CONNECT);
         }
 
         public synchronized boolean hasReview() { return !review.isEmpty(); }
@@ -96,8 +139,14 @@ public final class ProjectSyncState {
             try {
                 String p = prefix(path, uid);
                 if (hasReview() && outcome != Outcome.CANCELLED) outcome = Outcome.PARTIAL;
+                // A newly admitted operation can exceed the original plan. Do not invent a denominator.
+                boolean known = !planFailed && !plannedLayers.isEmpty()
+                        && (long)created + updated + deleted <= plannedObjects && attachments <= plannedFiles;
                 synchronized (ATTEMPT_LOCK) {
                     return context.getSharedPreferences(ATTEMPTS, Context.MODE_PRIVATE).edit()
+                            .putLong(p + "planned_objects", known ? plannedObjects : -1)
+                            .putLong(p + "planned_files", known ? plannedFiles : -1)
+                            .putString(p + "problem", outcome == Outcome.PARTIAL ? problem : "")
                             .putLong(p + "time", System.currentTimeMillis()).putString(p + "outcome", outcome.name())
                             .putInt(p + "created", created).putInt(p + "updated", updated)
                             .putInt(p + "deleted", deleted).putInt(p + "files", attachments)

@@ -1911,6 +1911,8 @@ public class NGWVectorLayer
         }
 
         boolean isError = false;
+        // Freeze the ready queue after policy/legacy repair, before FID reassignment or HTTP.
+        SyncWorkspaceSession.plan(this, DatabaseContext.getDatabaseForLayer(this, false), changeTableName);
         int pushTotal = changesCount > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) changesCount;
         int sent = 0;
         NgwSyncProgress.reportPush(0, pushTotal);
