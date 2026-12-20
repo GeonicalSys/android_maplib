@@ -127,21 +127,22 @@ final class FieldUploadRecovery {
                 Object n = counts.opt(where.isEmpty() ? "total_count" : "filtered_count");
                 if (n instanceof Long || n instanceof Integer) {
                     long total = ((Number) n).longValue();
-                    if (total > MAX_ROWS || total < 0) return LegacyUploadRecovery.COPY;
+                    if (total > MAX_ROWS || total < 0) return LegacyUploadRecovery.REVIEW;
                     expected = (int) total;
                 }
             } catch (LimitedSelection unsupportedCount) {
-                // Some NGW versions expose only the collection itself.
+                return LegacyUploadRecovery.REVIEW;
             }
+            if (expected < 0) return LegacyUploadRecovery.REVIEW;
             String url = NGWUtil.getFeaturesUrl(account.url, resource)
                     + "?extensions=&geom_format=wkt&dt_format=iso&srs=" + srs
-                    + "&limit=" + (expected < 0 ? MAX_ROWS + 1 : expected + 1)
+                    + "&limit=" + (expected + 1)
                     + (where.isEmpty() ? "" : "&" + where);
             JSONArray rows = new JSONArray(read(url, 4 * 1024 * 1024));
-            if (rows.length() > MAX_ROWS) return LegacyUploadRecovery.COPY;
-            return LegacyUploadRecovery.exact(submitted, rows, expected < 0 ? rows.length() : expected);
+            if (rows.length() > MAX_ROWS) return LegacyUploadRecovery.REVIEW;
+            return LegacyUploadRecovery.exact(submitted, rows, expected);
         } catch (LimitedSelection partial) {
-            return LegacyUploadRecovery.COPY;
+            return LegacyUploadRecovery.REVIEW;
         }
     }
 
@@ -149,21 +150,24 @@ final class FieldUploadRecovery {
         try {
             JSONArray rows = new JSONArray(read(NGWUtil.getFeatureAttachmentUrl(account.url, resource, feature),
                     1024 * 1024));
-            long match = LegacyUploadRecovery.COPY;
+            long match = LegacyUploadRecovery.ABSENT;
             Set<Long> ids = new HashSet<>();
             for (int i = 0; i < rows.length(); i++) {
                 JSONObject item = rows.getJSONObject(i);
                 long id = UploadOperationJournal.serverId(item);
-                if (!ids.add(id)) return LegacyUploadRecovery.COPY;
+                if (!ids.add(id)) return LegacyUploadRecovery.REVIEW;
                 if (!submitted.getDisplayName().equals(item.opt("name"))) continue;
                 String expected = submitted.getDescription() == null ? "" : submitted.getDescription();
                 if (!(item.isNull("description") ? "" : description(item)).equals(expected)) continue;
                 if (item.has("size") && item.optLong("size", -1) != size) continue;
-                if (check.matches(id)) match = Math.max(match, id);
+                if (check.matches(id)) {
+                    if (match >= 0) return LegacyUploadRecovery.REVIEW;
+                    match = id;
+                }
             }
             return match;
         } catch (LimitedSelection partial) {
-            return LegacyUploadRecovery.COPY;
+            return LegacyUploadRecovery.REVIEW;
         }
     }
 
@@ -206,10 +210,10 @@ final class FieldUploadRecovery {
                         && sent.getClass() != actual.getClass())
                     throw new JSONException("Unexpected business field type");
             }
-            // Each server ID remains a separate object. Only the outstanding local
-            // create and its dependent files need a parent, independent of row order.
-            if (NgwFeatureData.sameSubmittedData(submitted, row))
-                match = Math.max(match, id);
+            if (NgwFeatureData.sameSubmittedData(submitted, row)) {
+                if (match >= 0) return CONFLICT;
+                match = id;
+            }
         }
         return match;
     }

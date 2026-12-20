@@ -110,6 +110,117 @@ public final class FeatureSaveJournal {
         db.delete(HOLDS, "layer=? AND operation=?", new String[]{layer, operation});
     }
 
+    /** An empty outbox at form commit is different from an outbox drained by a later ACK.
+     * Only the insert provider writes TABLE with the form operation as its primary key.
+     * No ID range, missing server row or single journal alone authorizes a POST. */
+    public static boolean reconcileMissingCreates(SQLiteDatabase db, java.io.File directory,
+                                                   String changes, boolean recover, boolean photos) {
+        String layer = directory.getName();
+        if (!tableExists(db,layer)) return true;
+        if (!tableExists(db,changes)) return false;
+        String empty = UnderlayFiles.hex(UnderlayFiles.digest().digest());
+        java.util.List<Long> ids = new java.util.ArrayList<>();
+        try (Cursor rows = unqueuedCandidates(db, layer, changes)) {
+            while (rows.moveToNext()) {
+                if (!recover) return false;
+                ids.add(rows.getLong(0));
+            }
+        }
+        boolean safe = true;
+        boolean forms = tableExists(db, COMPLETED);
+        for (long id : ids) {
+            if (!recoverCreate(db, directory, changes, photos, id, forms, empty)) safe = false;
+        }
+        return safe;
+    }
+
+    public static Cursor unqueuedCandidates(SQLiteDatabase db, String layer, String changes) {
+        String features = "\"" + layer.replace("\"","\"\"") + "\"";
+        String queue = "\"" + changes.replace("\"","\"\"") + "\"";
+        boolean forms = tableExists(db,COMPLETED);
+        String empty = UnderlayFiles.hex(UnderlayFiles.digest().digest());
+        String pending = forms ? " UNION SELECT f._id FROM " + COMPLETED + " c JOIN "
+                + features + " f ON f._id=c.row_id WHERE c.layer=? AND c.queue_sha256=?" : "";
+        String sql = "SELECT candidate._id FROM (SELECT _id FROM " + features
+                + " WHERE _id>=?" + pending + ") candidate WHERE candidate._id NOT IN "
+                + "(SELECT feature_id FROM " + queue + " WHERE feature_id IS NOT NULL AND (operation & ?) != 0)";
+        String min = Long.toString(Constants.MIN_LOCAL_FEATURE_ID);
+        String create = Integer.toString(Constants.CHANGE_OPERATION_NEW);
+        java.util.List<String> args = new java.util.ArrayList<>();
+        args.add(min);
+        if (forms) { args.add(layer); args.add(empty); }
+        args.add(create);
+        // A migrated UPDATE on a high ID is not a missing CREATE. It has its own
+        // conflict guard and must not stall unrelated families in the same layer.
+        if (tableExists(db, "ngm_upload_upgrade_230") && FeatureChanges.hasOperationIdentity(db, changes)) {
+            sql += " AND NOT EXISTS (SELECT 1 FROM " + queue + " q JOIN ngm_upload_upgrade_230 u"
+                    + " ON u.layer=? AND u.token=q." + FeatureChanges.OPERATION_UUID
+                    + " WHERE q.feature_id=candidate._id AND q.operation=? AND u.flags=q.operation"
+                    + " AND u.original_feature=q.feature_id AND q._id=u.change_id)";
+            args.add(layer);
+            args.add(Integer.toString(Constants.CHANGE_OPERATION_CHANGED));
+        }
+        // A collision can leave a delivered feature under a high local ID. The
+        // active mapping and its exact receipt must agree before excluding it.
+        if (tableExists(db, "ngm_upload_links_230") && tableExists(db, "ngm_upload_receipts")) {
+            sql += " AND NOT EXISTS (SELECT 1 FROM ngm_upload_links_230 l JOIN ngm_upload_receipts r"
+                    + " ON r.layer=l.layer AND r.operation_id=l.token AND r.target=l.target"
+                    + " AND r.remote_id=l.server_id WHERE l.layer=? AND l.local_id=candidate._id"
+                    + " AND l.active=1 AND r.state=?)";
+            args.add(layer);
+            args.add(UploadOperationJournal.CONFIRMED);
+        }
+        return db.rawQuery(sql + " ORDER BY candidate._id", args.toArray(new String[0]));
+    }
+
+    private static boolean recoverCreate(SQLiteDatabase db, java.io.File directory, String changes,
+                                         boolean photos, long id, boolean forms, String empty) {
+        String layer = directory.getName();
+        String[] keys = {layer, Long.toString(id)};
+        if (!forms || !tableExists(db,TABLE) || id < Constants.MIN_LOCAL_FEATURE_ID
+                || isUploadHeld(db,layer,id)
+                || FeatureChanges.isRecords(db,changes,Constants.FIELD_FEATURE_ID+"="+id)
+                || (tableExists(db,"ngm_upload_receipts") && android.database.DatabaseUtils.longForQuery(db,
+                "SELECT count(*) FROM ngm_upload_receipts WHERE layer=? AND (feature_id=? OR remote_id=?)",
+                new String[]{layer,keys[1],keys[1]}) != 0)
+                || android.database.DatabaseUtils.longForQuery(db,
+                "SELECT count(*) FROM " + TABLE + " s JOIN " + COMPLETED
+                        + " c USING(layer,operation,row_id) WHERE s.layer=? AND s.row_id=? AND c.queue_sha256=?",
+                new String[]{layer,keys[1],empty}) != 1) {
+            return false;
+        }
+        java.io.File folder = new java.io.File(directory,keys[1]);
+        java.util.List<Long> files = java.util.Collections.emptyList();
+        if (folder.exists()) {
+            try {
+                files = UploadAttachmentRemap.localFiles(directory,id);
+                String[] children = folder.list();
+                if (children == null || children.length != files.size()+1
+                        || (!photos && !files.isEmpty())) return false;
+                try (java.io.InputStream in = new java.io.FileInputStream(new java.io.File(folder,"meta.json"))) {
+                    String json = new String(UnderlayFiles.readBounded(in,4*1024*1024),
+                            java.nio.charset.StandardCharsets.UTF_8);
+                    if (new org.json.JSONArray(json).length() != files.size()
+                            || new java.util.HashSet<>(files).size() != files.size()) return false;
+                }
+            } catch (java.io.IOException | org.json.JSONException invalid) {
+                return false;
+            }
+        }
+        if (!db.inTransaction()) throw new IllegalStateException("Repair needs transaction");
+        if (FeatureChanges.add(db,changes,id,Constants.CHANGE_OPERATION_NEW) < 0)
+            throw new android.database.sqlite.SQLiteException("Cannot recover saved feature");
+        for (long file : files)
+            if (FeatureChanges.add(db,changes,id,file,Constants.CHANGE_OPERATION_NEW) < 0)
+                throw new android.database.sqlite.SQLiteException("Cannot recover saved attachment");
+        ContentValues resolved = new ContentValues();
+        resolved.put("queue_sha256",queueDigest(db,layer,id));
+        db.update(COMPLETED,resolved,"layer=? AND row_id=? AND queue_sha256=?",
+                new String[]{layer,keys[1],empty});
+        FieldTrace.event("sync.recovered_create","row",id,"attachments",files.size());
+        return true;
+    }
+
     private static String queueDigest(SQLiteDatabase db,String layer,long row) {
         java.security.MessageDigest digest=UnderlayFiles.digest();String changes=layer+"_changes";
         if(tableExists(db,changes)) {

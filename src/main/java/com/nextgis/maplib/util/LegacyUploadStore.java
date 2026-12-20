@@ -200,6 +200,25 @@ public final class LegacyUploadStore {
                 new Object[]{layer,token,target,record,token});
     }
 
+    /** Bind a later edit to a proven local baseline before the parent ID is remapped. */
+    public static void rememberBaseline(SQLiteDatabase db, String layer, String changes,
+                                        long record, String target, String payload) {
+        if (!db.inTransaction()) throw new SQLiteException("Missing follow-up transaction");
+        String token = FeatureChanges.operationId(db,changes,record);
+        ContentValues values = new ContentValues();
+        values.put("prior_payload",payload);
+        db.update(TABLE,values,"layer=? AND token=? AND target=? AND prior_state='follow_up' AND prior_payload IS NULL",
+                new String[]{layer,token,target});
+    }
+
+    public static String baseline(SQLiteDatabase db, UploadOperationJournal.Entry entry) {
+        try (Cursor c = db.query(TABLE,new String[]{"prior_payload"},
+                "layer=? AND token=? AND target=? AND prior_state='follow_up'",
+                new String[]{entry.layer,entry.id,entry.target},null,null,null)) {
+            return c.moveToFirst() ? c.getString(0) : null;
+        }
+    }
+
     public static void remap(SQLiteDatabase db, UploadOperationJournal.Entry entry, long local) {
         if (!contains(db, entry.layer, entry.id) || local == entry.featureId) return;
         // The receipt for the feature stays bound to its initial local ID. Only still

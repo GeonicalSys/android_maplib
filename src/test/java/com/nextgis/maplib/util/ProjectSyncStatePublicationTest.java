@@ -35,6 +35,37 @@ import static org.junit.Assert.*;
 public class ProjectSyncStatePublicationTest {
     private static final long WAIT_SECONDS = 5;
 
+    @Test public void attemptsDeduplicateAcksAndNeverMoveTheProjectClock() {
+        Context app = RuntimeEnvironment.getApplication();
+        String path = path("attempt");
+        assertTrue(ProjectSyncState.markComplete(app, path, 1234));
+        ProjectSyncState.Tally tally = new ProjectSyncState.Tally();
+        tally.count("a", "create", 1, -1);
+        tally.count("a", "create", 1, -1);
+        tally.count("a", "update", 1, -1);
+        tally.count("b", "update", 1, -1);
+        tally.count("b", "update", 1, -1);
+        tally.count("a", "delete", 2, -1);
+        tally.count("a", "attachment_create", 1, 3);
+        tally.count("a", "attachment_create", 1, 3);
+        tally.count("a", "attachment_create", 2, 3);
+        tally.count("a", "attachment_create", 2, 5);
+        tally.count("a", "attachment_delete", 2, 4);
+        assertTrue(tally.save(app, path, "project", ProjectSyncState.Outcome.PARTIAL));
+        ProjectSyncState.Attempt result = ProjectSyncState.lastAttempt(app, path, "project");
+        assertNotNull(result);
+        assertEquals(1, result.created);
+        assertEquals(1, result.updated);
+        assertEquals(1, result.deleted);
+        assertEquals(3, result.attachments);
+        assertEquals(ProjectSyncState.Outcome.PARTIAL, result.outcome);
+        assertNull(ProjectSyncState.lastAttempt(app, path, "different-project"));
+        assertNull(ProjectSyncState.lastAttempt(app, path + "-other", "project"));
+        assertTrue(new ProjectSyncState.Tally().save(app, path, "project", ProjectSyncState.Outcome.CANCELLED));
+        assertEquals(0, ProjectSyncState.lastAttempt(app, path, "project").created);
+        assertEquals(1234, ProjectSyncState.lastComplete(app, path));
+    }
+
     @Test public void failedCommitKeepsPriorClockDuringAndAfterDiskWait() throws Exception {
         MemoryPreferences preferences = new MemoryPreferences();
         Context context = context(preferences);

@@ -30,6 +30,20 @@ public final class SyncWorkspaceSession implements AutoCloseable {
 
     public interface Observer {
         void observe(ILayer layer, String phase, int status, String requestId, int attempt, Throwable error);
+        default void confirmed(ILayer layer, String kind, long feature, long attachment) { }
+    }
+
+    /** Counts only acknowledged queue entries. Keep local row IDs out of network diagnostics. */
+    public static void confirmed(ILayer layer, String kind, long feature, long attachment) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.confirmed(layer, kind, feature, attachment);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(Constants.TAG, "Synchronization counters unavailable", unavailable);
+        }
+        observe(layer, kind.startsWith("attachment_") ? "attachment_confirmed" : "feature_confirmed",
+                -1, null, 0, null);
     }
 
     public SyncWorkspaceSession(MapContentProviderHelper map) {

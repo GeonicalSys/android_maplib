@@ -45,13 +45,13 @@ public class FieldUploadRecoveryTest {
         assertEquals(FieldUploadRecovery.ABSENT, FieldUploadRecovery.matchPoint(submitted(),0,new JSONArray(),ids()));
     }
 
-    @Test public void largestMatchingIdWinsRegardlessOfOrderAndHistory() throws Exception {
+    @Test public void twoMatchingIdsRequireReviewRegardlessOfOrderAndHistory() throws Exception {
         JSONObject older = point(9,"A","POINT (1 2)"), chosen = point(100,"A","POINT (1 2)");
         chosen.getJSONObject("fields").put("created_by","other");
         JSONObject unrelated = point(501,"B","POINT (1 2)");
         JSONArray rows = new JSONArray().put(chosen).put(older).put(unrelated);
-        assertEquals(100, FieldUploadRecovery.matchPoint(submitted(),3,rows,ids(9,501,100)));
-        assertEquals(100, FieldUploadRecovery.matchPoint(submitted(),2,new JSONArray().put(older).put(chosen),ids(100,9)));
+        assertEquals(FieldUploadRecovery.CONFLICT, FieldUploadRecovery.matchPoint(submitted(),3,rows,ids(9,501,100)));
+        assertEquals(FieldUploadRecovery.CONFLICT, FieldUploadRecovery.matchPoint(submitted(),2,new JSONArray().put(older).put(chosen),ids(100,9)));
     }
 
     @Test public void partialDuplicateChangedAndIncompleteFieldsCannotAuthorizeCreation() throws Exception {

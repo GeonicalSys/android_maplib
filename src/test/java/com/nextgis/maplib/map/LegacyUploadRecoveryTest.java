@@ -206,8 +206,12 @@ public class LegacyUploadRecoveryTest {
         JSONObject changed = new JSONObject(feature.toString()).put("id",76);
         changed.getJSONObject("fields").put("n",0);
         rows.put(changed);
-        assertEquals(14,LegacyUploadRecovery.exact(feature,rows,4));
-        assertEquals(LegacyUploadRecovery.COPY,LegacyUploadRecovery.exact(feature,rows,5001));
-        assertEquals(LegacyUploadRecovery.COPY,LegacyUploadRecovery.exact(feature,rows.put(changed),5));
+        assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows,4));
+        assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows,5001));
+        assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows.put(changed),5));
+        assertEquals(12, LegacyUploadRecovery.exact(feature,
+                new JSONArray().put(rows.getJSONObject(0)).put(changed),2));
+        assertEquals(LegacyUploadRecovery.ABSENT, LegacyUploadRecovery.exact(feature,
+                new JSONArray().put(changed),1));
     }
 }

@@ -227,6 +227,16 @@ public class NGWVectorLayer
     protected String mAccountName;
     protected long   mRemoteId;
     protected int    mSyncType;
+    private static final String POLICY_KEY = "webgis_sync_required";
+    private boolean mSyncRequired;
+    private boolean mWriteDenied;
+
+    public boolean isSyncRequired() { return mSyncRequired; }
+
+    public void applyWritePermission(boolean allowed) {
+        mWriteDenied = !allowed;
+        if (!allowed) mSyncDirection = DIRECTION_FROM;
+    }
     protected int    mNGWLayerType;
     protected int    mCRS = GeoConstants.CRS_WEB_MERCATOR;
     protected String mServerWhere;
@@ -440,6 +450,8 @@ public class NGWVectorLayer
         rootConfig.put(JSON_ACCOUNT_KEY, mAccountName);
         rootConfig.put(Constants.JSON_ID_KEY, mRemoteId);
         rootConfig.put(JSON_SYNC_TYPE_KEY, mSyncType);
+        rootConfig.put(POLICY_KEY, mSyncRequired);
+        rootConfig.put("webgis_write_denied", mWriteDenied);
         rootConfig.put(JSON_NGWLAYER_TYPE_KEY, mNGWLayerType);
         rootConfig.put(JSON_SERVERWHERE_KEY, mDistrictFilterActive ? mConfiguredWhere : mServerWhere);
         rootConfig.put(JSON_TRACKED_KEY, mTracked);
@@ -457,6 +469,10 @@ public class NGWVectorLayer
     public void fromJSON(JSONObject jsonObject)
             throws JSONException, SQLiteException
     {
+        readConfiguration(jsonObject, false);
+    }
+
+    private void readConfiguration(JSONObject jsonObject, boolean published) throws JSONException {
         mVerifiedLisaHistory = null;
         super.fromJSON(jsonObject);
 
@@ -485,6 +501,13 @@ public class NGWVectorLayer
         mLayerOriginMetadata = LayerOriginMetadata.fromJSON(
                 jsonObject.optJSONObject(JSON_LAYER_ORIGIN_KEY));
 
+        if (published) {
+            mSyncRequired = jsonObject.has(JSON_SYNC_TYPE_KEY) && mSyncType != Constants.SYNC_NONE;
+            return; // A portable description is never a damaged on-device identity.
+        }
+        mSyncRequired = jsonObject.optBoolean(POLICY_KEY, false);
+        mWriteDenied = jsonObject.optBoolean("webgis_write_denied", false);
+        if (mWriteDenied) mSyncDirection = DIRECTION_FROM;
         if (recoverNgwIdentityFromBackupIfNeeded()) {
             HyperLog.w(Constants.TAG, "NGWVectorLayer: restored durable identity layer=\""
                     + getName() + "\" account=" + mAccountName + " remoteId=" + mRemoteId);
@@ -561,9 +584,9 @@ public class NGWVectorLayer
         if (identityIncomplete && accountCompatible && remoteIdCompatible) {
             setAccountName(backup.accountName);
             mRemoteId = backup.remoteId;
-            mSyncType = backup.syncType;
+            if (!mSyncRequired) mSyncType = backup.syncType;
             mNGWLayerType = backup.ngwLayerType;
-            mSyncDirection = backup.syncDirection;
+            if (!mSyncRequired && !mWriteDenied) mSyncDirection = backup.syncDirection;
             mTracked = backup.tracked;
             changed = true;
         }
@@ -677,9 +700,13 @@ public class NGWVectorLayer
         int authoritativeNgwVersionMinor = mNgwVersionMinor;
         String authoritativeAccount = mAccountName;
         long authoritativeRemoteId = mRemoteId;
+        LayerOriginMetadata origin = mLayerOriginMetadata;
         try {
-            fromJSON(config);
+            NgwSyncPolicy.validate(config);
+            readConfiguration(config, true);
         } finally {
+            mLayerOriginMetadata = origin;
+            if (mWriteDenied) mSyncDirection = DIRECTION_FROM;
             mGeometryType = authoritativeGeometryType;
             mFields = authoritativeFields;
             mCRS = authoritativeCrs;
@@ -689,7 +716,6 @@ public class NGWVectorLayer
             setAccountName(authoritativeAccount);
             mRemoteId = authoritativeRemoteId;
             mVerifiedLisaHistory = authoritativeHistory;
-            persistNgwIdentityBackup();
         }
     }
 
@@ -1011,7 +1037,7 @@ public class NGWVectorLayer
                 changed = true;
             }
             if (cfg.has(JSON_SYNC_DIRECTION_KEY)) {
-                mSyncDirection = cfg.optInt(JSON_SYNC_DIRECTION_KEY, mSyncDirection);
+                mSyncDirection = mWriteDenied ? DIRECTION_FROM : cfg.optInt(JSON_SYNC_DIRECTION_KEY, mSyncDirection);
                 changed = true;
             }
             if (cfg.has(JSON_TRACKED_KEY)) {
@@ -1053,7 +1079,7 @@ public class NGWVectorLayer
             long featureId,
             int operation)
     {
-        if (0 == (mSyncType & Constants.SYNC_DATA)) {
+        if (0 == (mSyncType & Constants.SYNC_DATA) && !retainWhileDisabled()) {
             return;
         }
 
@@ -1097,7 +1123,7 @@ public class NGWVectorLayer
             long attachId,
             int attachOperation)
     {
-        if (0 == (mSyncType & Constants.SYNC_ATTACH)) {
+        if (0 == (mSyncType & Constants.SYNC_ATTACH) && !retainWhileDisabled()) {
             return;
         }
 
@@ -1133,6 +1159,12 @@ public class NGWVectorLayer
             FeatureChanges.add(DatabaseContext.getDatabaseForLayer(this, false), changeTableName, featureId, attachId, attachOperation);
             notifyLocalChangesCommitted();
         }
+    }
+
+    // Before the first online verification the old on-disk switch can still be wrong.
+    private boolean retainWhileDisabled() {
+        return mSyncType == Constants.SYNC_NONE && mRemoteId > 0 && !TextUtils.isEmpty(mAccountName)
+                && !mWriteDenied && isRemoteSendAllowed();
     }
 
     private void notifyLocalChangesCommitted() {
@@ -1197,18 +1229,7 @@ public class NGWVectorLayer
             return;
         }
         Log.d("SSYNC", "sync of " + getName());
-        if (0 != (mSyncType & Constants.SYNC_NONE) || mFields == null) {
-            if (0 != (mSyncType & Constants.SYNC_NONE) && mFields != null) {
-                tryRefreshServerResourceMetaAndConfig(syncResult);
-            }
-            if (Constants.DEBUG_MODE) {
-                Log.d(Constants.TAG,
-                        "Layer " + getName() + " is not checked to sync or not inited");
-                HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName() + " sync type is SYNC_NONE");
-            }
-            HyperLog.v(Constants.TAG, "NGWVectorLayer: sync for " + getName() + "  - sync type is SYNC_NONE - exit");
-            return;
-        }
+        if (mFields == null) return;
 
         // 1. check for old UUID URL and replace it
         replaceUuidWithUrl(syncResult);
@@ -1217,7 +1238,7 @@ public class NGWVectorLayer
         // common metadata-only drift (for example, idqgs present in NGW + SQLite but absent from a
         // published mobile config) without scheduling a refill.
         com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "configuration", -1, null, 0, null);
-        ConfigRefreshOutcome preflightOutcome = tryRefreshServerResourceMetaAndConfig();
+        ConfigRefreshOutcome preflightOutcome = tryRefreshServerResourceMetaAndConfig(syncResult);
         if (preflightOutcome == ConfigRefreshOutcome.NETWORK_UNAVAILABLE) {
             SyncResultUtil.markNetworkUnavailable(syncResult);
             return;
@@ -1226,6 +1247,48 @@ public class NGWVectorLayer
             return;
         }
 
+        if (mSyncType != Constants.SYNC_NONE) syncVerifiedFeatures(authority, syncResult);
+    }
+
+    public boolean hasUnqueuedFieldWork() {
+        try {
+            // Validate the account of any active alternate IDs before excluding them.
+            uploadLinks(DatabaseContext.getDatabaseForLayer(this,true));
+            return !com.nextgis.maplib.util.FeatureSaveJournal.reconcileMissingCreates(
+                    DatabaseContext.getDatabaseForLayer(this,true),mPath,getChangeTableName(),false,false);
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
+    }
+
+    private boolean hasPendingQueue() {
+        return FeatureChanges.isChanges(DatabaseContext.getDatabaseForLayer(this,true), getChangeTableName());
+    }
+
+    private boolean repairUnqueuedForms(SyncResult result) {
+        if (!hasUnqueuedFieldWork()) return true;
+        try {
+            boolean managed = mLayerOriginMetadata != null && mLayerOriginMetadata.isManagedByProject();
+            if (mSyncRequired && !isRemoteReadOnly() && isRemoteSendAllowed()
+                    && (managed ? mCollectorEditable : mIsEditable)
+                    && (mSyncType & Constants.SYNC_DATA) == Constants.SYNC_DATA) {
+                SQLiteDatabase db = DatabaseContext.getDatabaseForLayer(this,false);
+                if (com.nextgis.maplib.util.LayerDatabaseTransaction.run(db, () ->
+                        com.nextgis.maplib.util.FeatureSaveJournal.reconcileMissingCreates(
+                                db,mPath,getChangeTableName(),true,(mSyncType & Constants.SYNC_ATTACH)!=0)))
+                    return true;
+            }
+        } catch (RuntimeException failure) {
+            HyperLog.w(Constants.TAG, "Cannot restore field queue", failure);
+        }
+        result.stats.numConflictDetectedExceptions++;
+        com.nextgis.maplib.util.SyncWorkspaceSession.observe(this,"review_required",-1,null,0,null);
+        com.nextgis.maplib.util.FieldTrace.event("sync.review_required","layer",getId());
+        return false;
+    }
+
+    private void syncVerifiedFeatures(String authority, SyncResult syncResult) {
+        if (!repairUnqueuedForms(syncResult)) return;
         // Protect field work first. Pulling a large server snapshot before uploading local edits
         // needlessly keeps the only unsent copy exposed to process death and remote conflicts.
         if (!isRemoteReadOnly() && isRemoteSendAllowed()) {
@@ -1333,6 +1396,7 @@ public class NGWVectorLayer
      * or silently replace a persisted two-way direction.</p>
      */
     public boolean isSyncDirectionConfigurable() {
+        if (mSyncRequired || mWriteDenied) return false;
         boolean collectorManaged = mLayerOriginMetadata != null
                 && mLayerOriginMetadata.isManagedByProject();
         return LayerEditingPolicy.isSyncDirectionConfigurable(
@@ -1340,7 +1404,7 @@ public class NGWVectorLayer
     }
 
     public void setSyncDirection(int direction) {
-        mSyncDirection = direction;
+        if (!mSyncRequired && !mWriteDenied) mSyncDirection = direction;
     }
 
     /** Capture file contents without waiting for an internet connection. A failure in one
@@ -1527,6 +1591,31 @@ public class NGWVectorLayer
                     if (response.getResponseCode() == 200) {
                         JSONObject remote = new JSONObject(response.getResponseBody());
                         if (UploadOperationJournal.serverId(remote) != destination) return false;
+                        String before = LegacyUploadStore.baseline(db,saved);
+                        if (before != null && projection.deferred.isEmpty()) {
+                            LegacyUploadRecovery.Projection baseline = schema.project(before);
+                            JSONObject patch = baseline.deferred.isEmpty()
+                                    ? NgwFeatureData.pendingEdit(baseline.body,projection.body,remote) : null;
+                            if (patch == null) return holdForReview(db,saved,result,"upgrade_version_conflict");
+                            if (patch.length() > 0) {
+                                if (!currentLegacy(db,saved)) return false;
+                                NgwSyncIo.checkInterrupted();
+                                // Only the employee's changed fields can be written. Re-read
+                                // before acknowledging, including on a retry after a lost reply.
+                                HttpResponse sent = changeFeatureOnServer(destination,patch.toString(),account);
+                                if (!sent.isOk()) {
+                                    reportSyncHttpFailure("changeFeature",destination,-1,result,sent);
+                                    return false;
+                                }
+                                HttpResponse check = readFeatureForReview(destination,account);
+                                if (check.getResponseCode() != 200) return false;
+                                JSONObject actual = new JSONObject(check.getResponseBody());
+                                if (UploadOperationJournal.serverId(actual) != destination
+                                        || !NgwFeatureData.sameSubmittedData(patch,actual)) return false;
+                            }
+                            complete = finishRecovered(db,saved,destination,result);
+                            return complete;
+                        }
                         if (projection.deferred.isEmpty() && NgwFeatureData.sameSubmittedData(projection.body,remote)) {
                             complete = finishRecovered(db,saved,destination,result);
                             return complete;
@@ -1538,26 +1627,29 @@ public class NGWVectorLayer
                         LayerGroup.findCollectorDistrict(this));
                 if (filter.active && !mDistrictFilterActive)
                     selection = selection.isEmpty() ? filter.serverWhere : selection + "&" + filter.serverWhere;
-                // On a conflict, keep the office original. An equal object elsewhere cannot
-                // prove that an UPDATE was applied. Search for a prior copy only after a POST.
-                boolean search = "create".equals(operation) || LegacyUploadStore.attempted(db,saved);
-                match = search && projection.deferred.isEmpty()
-                        ? lookup.legacyFeature(projection.body, schema.srs, selection) : LegacyUploadRecovery.COPY;
-                if (match >= 0 && !links.separate(feature,match)
-                        && (match != feature && occupiedFeatureId(db, match) || links.displaced(match)))
-                    match = LegacyUploadRecovery.COPY;
-                if (match < 0 && UploadTransactionJournal.hasCommittedProof(tx)) {
+                if (UploadTransactionJournal.hasCommittedProof(tx)) {
                     UploadOperationJournal.state(db,saved,UploadOperationJournal.UNCERTAIN,-1,"upgrade_committed_waiting_fid");
                     return false;
                 }
+                // A changed office record is not permission to POST a second feature.
+                // A search cannot recover identity from geometry and fields alone.
+                if (!"create".equals(operation) || tx != null && tx.commitStarted
+                        || !projection.deferred.isEmpty())
+                    return holdForReview(db,saved,result,"upgrade_version_conflict");
+                match = UploadOperationJournal.RETRY_ALLOWED.equals(saved.state)
+                        || UploadOperationJournal.REJECTED.equals(saved.state)
+                        || UploadOperationJournal.RETRY_PENDING.equals(saved.state)
+                        ? LegacyUploadRecovery.ABSENT
+                        : selection.isEmpty() ? lookup.legacyFeature(projection.body, schema.srs, selection)
+                        : LegacyUploadRecovery.REVIEW;
             }
             NgwSyncIo.checkInterrupted();
-            if (match >= 0) {
+            if (photo && match >= 0) {
                 complete = finishRecovered(db,saved,match,result);
                 return complete;
             }
-            final boolean incompleteSchema = projection != null && !projection.deferred.isEmpty();
-            if (incompleteSchema && LegacyUploadStore.waitingForSchema(db,saved)) return false;
+            if (match != LegacyUploadRecovery.ABSENT || !canStartLegacyRequest(db,saved))
+                return holdForReview(db,saved,result,photo ? "upgrade_photo_review" : "upgrade_creation_review");
             UploadOperationJournal.Entry attempt = LayerDatabaseTransaction.run(db, () -> {
                 if (!currentLegacy(db,saved) || !LegacyUploadStore.reserveCopy(db,saved,System.currentTimeMillis()))
                     return null;
@@ -1579,10 +1671,8 @@ public class NGWVectorLayer
                     return false;
                 }
                 assigned = UploadOperationJournal.serverId(new JSONObject(post.getResponseBody()));
-                // Persist the accepted ID before moving a single local file. A missing field
-                // gets a separate waiting version rather than falsely confirming its delivery.
+                // Persist the accepted ID before moving a single local file.
                 LayerDatabaseTransaction.run(db, () -> {
-                    if (incompleteSchema) LegacyUploadStore.deferFields(db,attempt, getChangeTableName());
                     UploadOperationJournal.state(db,attempt,UploadOperationJournal.ACCEPTED,assigned,"upgrade_copy_accepted");
                     LegacyUploadStore.outcome(db,attempt,assigned,"copy_accepted");
                     return null;
@@ -1603,6 +1693,25 @@ public class NGWVectorLayer
             FieldTrace.event("sync.recovery_result","op",trace,"layer",getId(),"row",record,"ok",complete,
                     "duration",android.os.SystemClock.elapsedRealtime()-startedAt);
         }
+        return false;
+    }
+
+    private boolean canStartLegacyRequest(SQLiteDatabase db, UploadOperationJournal.Entry entry) {
+        return UploadOperationJournal.RETRY_ALLOWED.equals(entry.state)
+                || UploadOperationJournal.REJECTED.equals(entry.state)
+                || UploadOperationJournal.RETRY_PENDING.equals(entry.state)
+                || UploadOperationJournal.PREPARING.equals(entry.state)
+                && !LegacyUploadStore.attempted(db,entry);
+    }
+
+    private boolean holdForReview(SQLiteDatabase db, UploadOperationJournal.Entry entry,
+                                  SyncResult result, String reason) {
+        LayerDatabaseTransaction.run(db, () -> {
+            if (currentLegacy(db,entry) && !reason.equals(entry.reason))
+                UploadOperationJournal.state(db,entry,UploadOperationJournal.UNCERTAIN,-1,reason);
+            return null;
+        });
+        result.stats.numConflictDetectedExceptions++;
         return false;
     }
 
@@ -1653,7 +1762,7 @@ public class NGWVectorLayer
 
     private void preserveLaterVersion(SQLiteDatabase db, UploadOperationJournal.Entry entry) {
         String changes = getChangeTableName();
-        boolean later = false;
+        long later = -1;
         try (Cursor rows = FeatureChanges.getChanges(db,changes,entry.featureId)) {
             while (rows.moveToNext()) {
                 int flags = rows.getInt(rows.getColumnIndexOrThrow(FIELD_OPERATION));
@@ -1661,11 +1770,11 @@ public class NGWVectorLayer
                 if (id != entry.changeId && (flags & CHANGE_OPERATION_ATTACH) == 0
                         && (flags & Constants.CHANGE_OPERATION_CHANGED) != 0) {
                     LegacyUploadStore.follow(db,entry.layer,changes,id,entry.target);
-                    later = true;
+                    if (later < 0) later = id;
                 }
             }
         }
-        if (later || LegacyUploadStore.waitingForSchema(db,entry)) return;
+        if (LegacyUploadStore.waitingForSchema(db,entry)) return;
         try (Cursor current = db.query(entry.layer,null,FIELD_ID+"=?",
                 new String[]{Long.toString(entry.featureId)},null,null,null)) {
             if (!current.moveToFirst()) return;
@@ -1675,11 +1784,33 @@ public class NGWVectorLayer
                 submitted = LisaHistoryFields.withoutServerManagedFields(submitted);
                 local = LisaHistoryFields.withoutServerManagedFields(local);
             }
-            if (!NgwFeatureData.sameSubmittedData(submitted,local)
-                    || !NgwFeatureData.sameSubmittedData(local,submitted)) {
-                long id = FeatureChanges.add(db,changes,entry.featureId,Constants.CHANGE_OPERATION_CHANGED);
-                LegacyUploadStore.follow(db,entry.layer,changes,id,entry.target);
+            // The wire representation used by the old client is lossy: SQL NULL can
+            // disappear (text) or become zero (numbers). Never normalize the current
+            // version that way. Reproduce the request only from the captured original.
+            JSONObject proven = null;
+            try (Cursor original = LegacyUploadStore.original(db,entry.layer,entry.id)) {
+                if (original != null && original.moveToFirst()) {
+                    JSONObject baseline = new JSONObject(cursorToJson(original,true));
+                    if (hasVerifiedLisaHistorySource())
+                        baseline = LisaHistoryFields.withoutServerManagedFields(baseline);
+                    if (NgwFeatureData.sameSnapshot(submitted,baseline)) {
+                        proven = baseline;
+                    } else {
+                        UploadTransactionJournal.Entry tx = UploadTransactionJournal.find(db,entry.layer,entry.id);
+                        JSONObject wire = new JSONObject(tx == null ? cursorToJson(original)
+                                : cursorToTransactionJson(original));
+                        if (NgwFeatureData.sameSnapshot(submitted,wire)) proven = baseline;
+                    }
+                } else if (LegacyUploadStore.baseline(db,entry) != null) {
+                    proven = submitted;
+                }
             }
+            if (later < 0 && NgwFeatureData.sameSnapshot(proven == null ? submitted : proven,local)) return;
+            long id = later >= 0 ? later : FeatureChanges.add(db,changes,entry.featureId,Constants.CHANGE_OPERATION_CHANGED);
+            if (id < 0) throw new SQLiteException("Cannot preserve the later local version");
+            LegacyUploadStore.follow(db,entry.layer,changes,id,entry.target);
+            if (proven != null)
+                LegacyUploadStore.rememberBaseline(db,entry.layer,changes,id,entry.target,proven.toString());
         } catch (Exception error) {
             throw new SQLiteException("Cannot compare local version before recovery",error);
         }
@@ -1742,6 +1873,11 @@ public class NGWVectorLayer
     {
         com.nextgis.maplib.util.FieldTrace.event("sync.outbox","layer",getId());
         if (TextUtils.isEmpty(mAccountName)) return true;
+        if (mSyncType == Constants.SYNC_NONE || mWriteDenied || !isRemoteSendAllowed()
+                || hasUnqueuedFieldWork()) {
+            syncResult.stats.numConflictDetectedExceptions++;
+            return false;
+        }
         if (com.nextgis.maplib.util.ProjectRecoveryGuard.isSyncBlocked(this)) {
             syncResult.stats.numConflictDetectedExceptions++;
             return false;
@@ -1871,20 +2007,21 @@ public class NGWVectorLayer
                     if (!recoverLegacy(uploadDb,accountData,syncResult,token,changeRecordId,
                             changeFeatureId,changeAttachId,kind,schema)) {
                         isError = true;
-                        if (!kind.startsWith("attachment_") && !"update".equals(kind))
+                        if (!kind.startsWith("attachment_"))
                             blockedFamilies.add(changeFeatureId);
-                    } else {
-                        SyncWorkspaceSession.observe(this,kind.endsWith("delete") ? "delete_intent_preserved"
-                                : kind.startsWith("attachment_") ? "attachment_confirmed" : "feature_confirmed",-1,null,0,null);
-                    }
+                    } else if (kind.endsWith("delete")) {
+                        SyncWorkspaceSession.observe(this,"delete_intent_preserved",-1,null,0,null);
+                    } else SyncWorkspaceSession.confirmed(this, kind, changeFeatureId, changeAttachId);
                 } else if (creating) {
                     FeaturePushResult pushed = addFeatureOnServer(changeFeatureId, syncResult, accountData,
                             changeRecordId, lastChangeRecordId);
-                    if (pushed.success) com.nextgis.maplib.util.SyncWorkspaceSession.observe(
-                            this, "feature_confirmed", -1, null, 0, null);
+                    if (pushed.success) SyncWorkspaceSession.confirmed(this, "create", pushed.remoteFeatureId, -1);
                     if (pushed.success && !NgwSyncIo.isCancellationRequested())
                         refreshFeatureFromServerAfterPush(pushed.remoteFeatureId, accountData, "addFeature");
-                    if (!pushed.success) isError = true;
+                    if (!pushed.success) {
+                        isError = true;
+                        blockedFamilies.add(changeFeatureId);
+                    }
                 } else {
                     boolean attachment = (changeOperation & Constants.CHANGE_OPERATION_ATTACH) != 0;
                     String operation = attachment
@@ -1894,9 +2031,10 @@ public class NGWVectorLayer
                             : (changeOperation & Constants.CHANGE_OPERATION_DELETE) != 0 ? "delete"
                             : (changeOperation & Constants.CHANGE_OPERATION_CHANGED) != 0 ? "update" : null;
                     if (operation == null || !sendQueuedMutation(operation, changeFeatureId, changeAttachId,
-                            changeRecordId, lastChangeRecordId, accountData, syncResult)) isError = true;
-                    else com.nextgis.maplib.util.SyncWorkspaceSession.observe(this,
-                            attachment ? "attachment_confirmed" : "feature_confirmed", -1, null, 0, null);
+                            changeRecordId, lastChangeRecordId, accountData, syncResult)) {
+                        isError = true;
+                        if (!attachment) blockedFamilies.add(changeFeatureId);
+                    } else SyncWorkspaceSession.confirmed(this, operation, changeFeatureId, changeAttachId);
                 }
                 sent++;
                 NgwSyncProgress.reportPush(sent, pushTotal);
@@ -2384,9 +2522,60 @@ public class NGWVectorLayer
         }
     }
 
+    public boolean saveVerifiedSyncConfig() {
+        if (!save() || !persistNgwIdentityBackup()) return false;
+        try {
+            JSONObject disk = new JSONObject(new String(
+                    new android.util.AtomicFile(getFileName()).readFully(), java.nio.charset.StandardCharsets.UTF_8));
+            return disk.getInt(JSON_SYNC_TYPE_KEY) == mSyncType
+                    && disk.getInt(JSON_SYNC_DIRECTION_KEY) == mSyncDirection
+                    && disk.getBoolean(POLICY_KEY) == mSyncRequired
+                    && disk.getLong(Constants.JSON_ID_KEY) == mRemoteId
+                    && TextUtils.equals(disk.getString(JSON_ACCOUNT_KEY), mAccountName);
+        } catch (IOException | JSONException e) {
+            return false;
+        }
+    }
+
+    void applyPublishedSync(JSONObject cfg, JSONObject meta) throws JSONException {
+        NgwSyncPolicy.validate(cfg);
+        if (!cfg.has(JSON_SYNC_TYPE_KEY)) return;
+        if (mRemoteId <= 0 || meta.getJSONObject("resource").getLong("id") != mRemoteId)
+            throw new JSONException("Mismatched WebGIS resource");
+        int mask = cfg.getInt(JSON_SYNC_TYPE_KEY);
+        int direction = cfg.optInt(JSON_SYNC_DIRECTION_KEY, mSyncDirection);
+        boolean managed = mLayerOriginMetadata != null && mLayerOriginMetadata.isManagedByProject();
+        // Old manually imported read-only layers predate the explicit permission marker.
+        if (!managed && !mIsEditable && mSyncDirection == DIRECTION_FROM) mWriteDenied = true;
+        if (mWriteDenied) direction = DIRECTION_FROM;
+        boolean required = mask != Constants.SYNC_NONE;
+        if (mask == mSyncType && direction == mSyncDirection && required == mSyncRequired) return;
+        int old = mSyncType, oldDirection = mSyncDirection;
+        boolean wasRequired = mSyncRequired;
+        mSyncType = mask;
+        mSyncDirection = direction;
+        mSyncRequired = required;
+        if (!saveVerifiedSyncConfig()) {
+            mSyncType = old;
+            mSyncDirection = oldDirection;
+            mSyncRequired = wasRequired;
+            throw new JSONException("Cannot verify saved WebGIS policy");
+        }
+        if (old != mask || oldDirection != direction)
+            com.nextgis.maplib.util.SyncWorkspaceSession.observe(this,"policy_repaired",-1,null,0,null);
+        com.nextgis.maplib.util.FieldTrace.event("sync.policy", "layer", getId(),
+                "before", old, "after", mask, "direction", direction, "collector", managed);
+    }
+
+    private ConfigRefreshOutcome stopUnsafeRefresh(SyncResult result) {
+        if (result != null) result.stats.numConflictDetectedExceptions++;
+        return ConfigRefreshOutcome.FINISH_LAYERSYNC_OK;
+    }
+
     private ConfigRefreshOutcome refreshResourceConfig(SyncResult syncResult) {
         mSync01Hint = null;
         mVerifiedLisaHistory = null;
+        mLisaHistoryMetadataAvailable = false;
         if (!mNet.isNetworkAvailable()) {
             HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName() + " network is unavailable -stop getChangesFromServer");
             return ConfigRefreshOutcome.NETWORK_UNAVAILABLE;
@@ -2415,6 +2604,10 @@ public class NGWVectorLayer
                         getResourceMetaUrl(accountDataForSchema),
                         accountDataForSchema.login,
                         accountDataForSchema.password, syncResult);
+                JSONObject resource = resourceMeta == null ? null : resourceMeta.optJSONObject("resource");
+                if ((resourceMeta == null && mSyncRequired)
+                        || (resource != null && resource.has("id") && resource.optLong("id", -1) != mRemoteId))
+                    return stopUnsafeRefresh(syncResult);
                 verifyLisaHistoryMetadata(resourceMeta, accountDataForSchema.url);
                 Sync01Shadow.Hint hint = Sync01Shadow.hint(resourceMeta, mRemoteId);
                 if (hint != null && com.nextgis.maplib.datasource.ngw.CollectorProjectCompositionSync
@@ -2431,6 +2624,7 @@ public class NGWVectorLayer
                             getExpectedServerResourceCls());
 
                     if (schemaComparison.needsRebuild()) {
+                        // The replacement service checks both the queue and saved forms under its lease.
                         HyperLog.w(Constants.TAG, "NGWVectorLayer: " + getName()
                                 + " authoritative server schema mismatch"
                                 + " resourceClass=" + schemaComparison.getActualResourceClass()
@@ -2464,7 +2658,11 @@ public class NGWVectorLayer
                 if (resourceMeta != null) {
                     try {
                         String descriptionRaw = LayerConfigUtil.extractNgwResourceDescriptionJson(resourceMeta);
-                        if (descriptionRaw != null && !descriptionRaw.trim().isEmpty()) {
+                        // NGW also accepts free-text descriptions on ordinary layers.
+                        if (LayerConfigUtil.unwrapLayerConfigJsonText(descriptionRaw).startsWith("{")) {
+                            // A matching raw hash says nothing about the effective policy in a 230 database.
+                            JSONObject serverCfg = LayerConfigUtil.parseLayerConfigObject(descriptionRaw);
+                            applyPublishedSync(serverCfg, resourceMeta);
                             String descHash = LayerConfigUtil.md5(descriptionRaw.trim());
                             String lastHash = getPreferences().getString(
                                     SettingsConstants.KEY_PREF_LAST_CONFIG_HASH, "");
@@ -2478,9 +2676,9 @@ public class NGWVectorLayer
                                         .putString(SettingsConstants.KEY_PREF_LAST_CONFIG_HASH, descHash)
                                         .apply();
                             } else {
-                                JSONObject serverCfg = LayerConfigUtil.parseLayerConfigObject(descriptionRaw);
                                 LayerConfigDiff configDiff = LayerConfigDiff.compare(serverCfg, this);
                                 if (configDiff.isHard()) {
+                                    // The same replacement gate applies to configuration changes.
                                     HyperLog.v(Constants.TAG, "NGWVectorLayer: " + getName()
                                             + " config hard mismatch: " + configDiff.getHardReason()
                                             + " — scheduling rebuild");
@@ -2508,11 +2706,14 @@ public class NGWVectorLayer
                                             .apply();
                                 }
                             }
+                        } else if (mSyncRequired) {
+                            return stopUnsafeRefresh(syncResult);
                         }
                     } catch (JSONException cfgEx) {
                         mSync01Hint = null;
                         HyperLog.w(Constants.TAG, "NGWVectorLayer: " + getName()
-                                + " config parse failed (ignored): " + cfgEx.getMessage());
+                                + " cannot verify sync policy: " + cfgEx.getMessage());
+                        return stopUnsafeRefresh(syncResult);
                     }
                 }
             }
@@ -2612,6 +2813,7 @@ public class NGWVectorLayer
             syncResult.stats.numConflictDetectedExceptions++;
             return;
         }
+        com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "configuration", -1, null, 0, null);
         ConfigRefreshOutcome refreshOutcome = tryRefreshServerResourceMetaAndConfig(syncResult);
         if (refreshOutcome == ConfigRefreshOutcome.NETWORK_UNAVAILABLE) {
             SyncResultUtil.markNetworkUnavailable(syncResult);
@@ -2621,6 +2823,11 @@ public class NGWVectorLayer
             return;
         }
 
+        if (mSyncType != Constants.SYNC_NONE) {
+            // This layer was omitted by the legacy first-pass filter. Finish it now.
+            syncVerifiedFeatures(authority, syncResult);
+            return;
+        }
         applyDistrictFilterFromProjectGroup();
 
         int localCount = getSqliteTableRowCount();
@@ -2635,6 +2842,11 @@ public class NGWVectorLayer
                 + " action=" + action
                 + (mDistrictFilterActive ? " filtered" : " unfiltered"));
         if (action != NgwSyncNoneReloadDecision.Action.RELOAD) {
+            return;
+        }
+        // A count is useful for diagnostics even if metadata failed, but cannot authorize a refill.
+        if (!mLisaHistoryMetadataAvailable || hasUnqueuedFieldWork() || hasPendingQueue()) {
+            stopUnsafeRefresh(syncResult);
             return;
         }
         String scope = snapshotCheckpointScope();
@@ -2805,7 +3017,11 @@ public class NGWVectorLayer
         int createNewFeatureCount = 0;
         mLoggedCreateInsertSqlError = false;
         HyperLog.v(Constants.TAG, "NGWVectorLayer: getChangesFromServer " + getName());
-        ConfigRefreshOutcome refreshOutcome = tryRefreshServerResourceMetaAndConfig();
+        if (hasUnqueuedFieldWork()) {
+            syncResult.stats.numConflictDetectedExceptions++;
+            return false;
+        }
+        ConfigRefreshOutcome refreshOutcome = tryRefreshServerResourceMetaAndConfig(syncResult);
         if (refreshOutcome == ConfigRefreshOutcome.NETWORK_UNAVAILABLE) {
             SyncResultUtil.markNetworkUnavailable(syncResult);
             return true;
@@ -4605,16 +4821,20 @@ public class NGWVectorLayer
                 + " fid=" + featureId);
     }
 
-    // Automatic matching is limited to stable field points. A transaction always retains
-    // its own recovery protocol. A filtered absence cannot prove that a creation failed.
+    // A photo has an identified parent and frozen bytes. Its proof is independent
+    // of the parent's geometry. Never infer a new feature's ID from that proof.
     private boolean fieldReviewAllowed(SQLiteDatabase db, UploadOperationJournal.Entry e, LisaHistoryFields source) {
-        return source != null && source == mVerifiedLisaHistory && source.isFieldPoints()
+        boolean photo = "attachment_create".equals(e.operation);
+        boolean fieldPoint = source != null && source == mVerifiedLisaHistory && source.isFieldPoints()
                 && source.resourceSrs() == mCRS && (mCRS == GeoConstants.CRS_WEB_MERCATOR || mCRS == GeoConstants.CRS_WGS84)
                 && getGeometryType() == GeoConstants.GTPoint && mNGWLayerType == NGWResourceTypePostgisLayer
+                && hasVerifiedLisaHistorySource();
+        return (fieldPoint || photo && (mNGWLayerType == NGWResourceTypePostgisLayer
+                || mNGWLayerType == Connection.NGWResourceTypeVectorLayer))
                 && !isRemoteReadOnly() && isRemoteSendAllowed() && (mSyncType & Constants.SYNC_NONE) == 0
                 && !com.nextgis.maplib.util.ProjectRecoveryGuard.isSyncBlocked(this)
                 && e.remoteId < 0 && e.needsReconciliation() && !UploadOperationJournal.ACCEPTED.equals(e.state)
-                && !e.payload.isEmpty() && hasVerifiedLisaHistorySource()
+                && !e.payload.isEmpty()
                 && uploadTarget(AccountUtil.getAccountData(mContext, mAccountName)).equals(e.target)
                 && UploadTransactionJournal.find(db, mPath.getName(), e.id) == null
                 && reviewable(db, e.changeId, e.id, e.featureId, e.attachId, e.operation);
@@ -4647,6 +4867,7 @@ public class NGWVectorLayer
                 return null;
             }
             final boolean photo = "attachment_create".equals(e.operation);
+            final long parent = photo ? uploadLinks(db).server(e.featureId) : -1;
             final String district = LayerGroup.findCollectorDistrict(this);
             final String where = mServerWhere;
             FieldUploadRecovery recovery = new FieldUploadRecovery(account, mRemoteId);
@@ -4655,7 +4876,7 @@ public class NGWVectorLayer
                 if (photo) {
                     AttachItem item = UploadAttachmentRemap.submitted(e);
                     UploadAttachmentRemap.payloadFile(mPath, e);
-                    found = recovery.attachment(uploadLinks(db).server(e.featureId), item,
+                    found = recovery.attachment(parent, item,
                             id -> attachmentBytesMatch(e, id, account));
                 } else {
                     JSONObject submitted = LisaHistoryFields.withoutServerManagedFields(new JSONObject(e.payload));
@@ -4684,6 +4905,7 @@ public class NGWVectorLayer
                         || !current.payload.equals(e.payload) || !current.acknowledgedChanges.equals(e.acknowledgedChanges)
                         || !java.util.Objects.equals(where, mServerWhere)
                         || !java.util.Objects.equals(district, LayerGroup.findCollectorDistrict(this))
+                        || photo && parent != uploadLinks(db).server(current.featureId)
                         || !fieldReviewAllowed(db, current, source) || NgwSyncIo.isCancellationRequested()) {
                     result.stats.numConflictDetectedExceptions++;
                     return null;
@@ -4697,16 +4919,15 @@ public class NGWVectorLayer
                     UploadOperationJournal.state(db, e, UploadOperationJournal.UNCERTAIN, -1, "field_review_incomplete");
                     return null;
                 }
-                if (outcome == FieldUploadRecovery.CONFLICT
-                        || !photo && outcome >= 0 && outcome != e.featureId && occupiedFeatureId(db, outcome)) {
+                // Even a unique match is only a candidate. Never move photos to it
+                // unless the user or a server receipt establishes ownership.
+                if (!photo || outcome == FieldUploadRecovery.CONFLICT || outcome == FieldUploadRecovery.ABSENT) {
                     result.stats.numConflictDetectedExceptions++;
                     UploadOperationJournal.state(db, e, UploadOperationJournal.UNCERTAIN, -1,
-                            photo ? "field_photo_conflict" : "field_point_conflict");
+                            photo ? "upgrade_photo_review" : "upgrade_creation_review");
                     return null;
                 }
-                boolean retry = outcome == FieldUploadRecovery.ABSENT;
-                UploadOperationJournal.state(db, e, retry ? UploadOperationJournal.SENDING : UploadOperationJournal.ACCEPTED,
-                        outcome, retry ? "field_retry_started" : "field_read_confirmed");
+                UploadOperationJournal.state(db, e, UploadOperationJournal.ACCEPTED, outcome, "field_read_confirmed");
                 return UploadOperationJournal.find(db, mPath.getName(), e.id);
             });
         } catch (InterruptedIOException cancelled) {
@@ -4760,15 +4981,33 @@ public class NGWVectorLayer
             syncResult.stats.numIoExceptions++;
             return FeaturePushResult.failed();
         }
-        final LisaHistoryFields transactionProof;
+        final String transactionTypes;
+        final int transactionSrs;
         if (reviewedCreation && hasVerifiedLisaHistorySource()) {
             int serverMajor = reviewedServerMajor(accountData);
             if (serverMajor < 0 || serverMajor >= 5 && mVerifiedLisaHistory.resourceSrs() <= 0) {
                 syncResult.stats.numConflictDetectedExceptions++;
                 return FeaturePushResult.failed();
             }
-            transactionProof = serverMajor >= 5 ? mVerifiedLisaHistory : null;
-        } else transactionProof = null;
+            transactionTypes = serverMajor >= 5 ? mVerifiedLisaHistory.fieldTypesJson() : null;
+            transactionSrs = mVerifiedLisaHistory.resourceSrs();
+        } else if (receipt == null && mNgwVersionMajor == 5 && mNgwVersionMinor >= 7
+                && !TextUtils.isEmpty(FeatureChanges.operationId(db,getChangeTableName(),changeId))) {
+            // First submission of a modern creation only. Never start a transaction
+            // to repeat a legacy POST whose outcome is unknown. Version 5.7 is the
+            // verified automatic path; reviewed creations retain their old policy.
+            try {
+                LegacyUploadRecovery schema = transactionSchema(accountData);
+                transactionTypes = schema.transactionTypes;
+                transactionSrs = schema.srs;
+            } catch (JSONException unavailable) {
+                syncResult.stats.numConflictDetectedExceptions++;
+                return FeaturePushResult.failed();
+            }
+        } else {
+            transactionTypes = null;
+            transactionSrs = -1;
+        }
 
         try {
                 // Capture data, coalesced edit identities and the durable reservation in one
@@ -4782,18 +5021,17 @@ public class NGWVectorLayer
                             try (Cursor snapshot=query(uri,null,null,null,"_id",null)) {
                                 if(snapshot==null)throw new IOException("Cannot read feature for upload");
                                 if (!snapshot.moveToFirst()) return null;
-                                String body = transactionProof == null ? cursorToJson(snapshot) : cursorToTransactionJson(snapshot);
-                                if (transactionProof != null) {
+                                String body = transactionTypes == null ? cursorToJson(snapshot) : cursorToTransactionJson(snapshot);
+                                if (transactionTypes != null) {
                                     String operationId = FeatureChanges.operationId(db, getChangeTableName(), changeId);
                                     com.nextgis.maplib.util.UploadTransactionJournal.reserve(db, operationId,
                                             mPath.getName(), uploadTarget(accountData),
                                             com.nextgis.maplib.util.UploadTransactionJournal.sha256(body),
-                                            transactionProof.resourceSrs(), transactionProof.fieldTypesJson());
+                                            transactionSrs, transactionTypes);
                                 }
                                 return body;
                             }
                         }, boundary);
-                boolean replay = false;
                 if (!receipt.wasStarted() && receipt.needsReconciliation()) {
                     if (receipt.changeId != changeId || receipt.featureId != featureId
                             || receipt.attachId != -1 || !"create".equals(receipt.operation)) {
@@ -4804,9 +5042,9 @@ public class NGWVectorLayer
                     if (receipt == null) return FeaturePushResult.failed();
                     if (UploadOperationJournal.ACCEPTED.equals(receipt.state))
                         return finishCreatedFeature(receipt, syncResult);
-                    replay = true;
+                    return FeaturePushResult.failed();
                 }
-                if (!replay && !receipt.wasStarted()) {
+                if (!receipt.wasStarted()) {
                     if(com.nextgis.maplib.util.UploadOperationJournal.LOCAL_MISSING.equals(receipt.state)
                             ||com.nextgis.maplib.util.UploadOperationJournal.READ_FAILED.equals(receipt.state))syncResult.databaseError=true;
                     else syncResult.stats.numConflictDetectedExceptions++;
@@ -4814,16 +5052,10 @@ public class NGWVectorLayer
                 }
                 if (com.nextgis.maplib.util.UploadTransactionJournal.find(db, mPath.getName(), receipt.id) != null)
                     return sendReviewedFeatureTransaction(receipt, syncResult);
-                String payload = replay ? LisaHistoryFields.withoutServerManagedFields(
-                        new JSONObject(receipt.payload)).toString() : receipt.payload;
-                if (Constants.DEBUG_MODE) {
-                    Log.d(Constants.TAG, "payload: " + payload);
-                }
-
                 // A process death after this durable boundary is an uncertain POST, never a blind replay.
                 flight = com.nextgis.maplib.util.UploadOperationJournal.sending(db, receipt);
                 postStarted = true;
-                HttpResponse response = addFeatureOnServer(payload, accountData);
+                HttpResponse response = addFeatureOnServer(receipt.payload, accountData);
 
 
                 // add 403 processinge
@@ -5364,6 +5596,9 @@ public class NGWVectorLayer
             if(!reviewable(db,checked.changeId,checked.id,checked.featureId,checked.attachId,checked.operation)
                     ||!reviewTarget(checked,AccountUtil.getAccountData(mContext,mAccountName)))throw new SQLiteException("Review changed");
             com.nextgis.maplib.util.UploadOperationJournal.Entry current=com.nextgis.maplib.util.UploadOperationJournal.rebindReviewed(db,checked,uploadTarget(account));
+            if (LegacyUploadStore.contains(db,current.layer,current.id)
+                    && ("create".equals(current.operation) || "update".equals(current.operation)))
+                preserveLaterVersion(db,current);
             if(com.nextgis.maplib.util.UploadOperationJournal.nonIdempotent(current.operation))
                 com.nextgis.maplib.util.UploadOperationJournal.state(db,current,com.nextgis.maplib.util.UploadOperationJournal.ACCEPTED,serverId,"server_read_confirmed");
             else com.nextgis.maplib.util.UploadOperationJournal.acknowledge(db,getChangeTableName(),current,current.featureId,current.attachId);
@@ -5557,6 +5792,18 @@ public class NGWVectorLayer
         return true;
     }
 
+    private LegacyUploadRecovery transactionSchema(AccountUtil.AccountData account) throws JSONException {
+        JSONObject meta = readResourceMetadataForHistory(account);
+        verifyLisaHistoryMetadata(meta,account.url);
+        LegacyUploadRecovery schema = new LegacyUploadRecovery(meta,mRemoteId,mCRS,mAccountName,account.url);
+        String cls = meta.getJSONObject("resource").getString("cls");
+        if (schema.transactionTypes == null
+                || !("vector_layer".equals(cls) && mNGWLayerType == Connection.NGWResourceTypeVectorLayer
+                || "postgis_layer".equals(cls) && mNGWLayerType == NGWResourceTypePostgisLayer))
+            throw new JSONException("Transaction schema unavailable or resource class changed");
+        return schema;
+    }
+
     private FeaturePushResult sendReviewedFeatureTransaction(
             com.nextgis.maplib.util.UploadOperationJournal.Entry receipt,
             SyncResult result) {
@@ -5583,14 +5830,26 @@ public class NGWVectorLayer
                     com.nextgis.maplib.util.UploadTransactionJournal.find(db, mPath.getName(), receipt.id);
             if (transaction == null) throw new SQLiteException("Missing reviewed transaction");
             if (!transaction.commitStarted) {
-                refreshLisaHistoryFromServer(account);
-                if (!hasVerifiedLisaHistorySource()
-                        || mVerifiedLisaHistory.resourceSrs() != transaction.resourceSrs) {
+                final JSONObject currentTypes;
+                final int currentSrs;
+                if (mNgwVersionMajor == 5 && mNgwVersionMinor >= 7) {
+                    LegacyUploadRecovery schema = transactionSchema(account);
+                    currentSrs = schema.srs;
+                    currentTypes = new JSONObject(schema.transactionTypes);
+                } else {
+                    refreshLisaHistoryFromServer(account);
+                    if (!hasVerifiedLisaHistorySource()) {
+                        result.stats.numConflictDetectedExceptions++;
+                        return FeaturePushResult.failed();
+                    }
+                    currentSrs = mVerifiedLisaHistory.resourceSrs();
+                    currentTypes = new JSONObject(mVerifiedLisaHistory.fieldTypesJson());
+                }
+                if (currentSrs != transaction.resourceSrs) {
                     result.stats.numConflictDetectedExceptions++;
                     return FeaturePushResult.failed();
                 }
                 JSONObject frozenTypes = new JSONObject(transaction.fieldTypesJson);
-                JSONObject currentTypes = new JSONObject(mVerifiedLisaHistory.fieldTypesJson());
                 JSONObject fields = new JSONObject(receipt.payload).optJSONObject("fields");
                 if (fields != null) {
                     java.util.Iterator<String> names = fields.keys();
@@ -6118,7 +6377,7 @@ public class NGWVectorLayer
     @Override
     public void setSyncType(int syncType)
     {
-        if (!isSyncable()) {
+        if (!isSyncable() || mSyncRequired) {
             return;
         }
 
@@ -6341,7 +6600,7 @@ public class NGWVectorLayer
     public boolean isChanges()
     {
         try {
-            return FeatureChanges.isChanges(DatabaseContext.getDatabaseForLayer(this, false), getChangeTableName());
+            return hasUnqueuedFieldWork() || hasPendingQueue();
         } catch (RuntimeException error) {
             Log.w(Constants.TAG, "Cannot determine pending layer changes", error);
             return true; // fail closed for UI/deletion gates

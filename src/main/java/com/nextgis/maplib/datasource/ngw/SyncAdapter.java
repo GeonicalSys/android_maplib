@@ -223,9 +223,7 @@ public class SyncAdapter
                     sync(account, mapContentProviderHelper, authority, syncResult, bundle);
                     if (!isCanceled()
                             && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
-                        syncNgwConfigForSyncDisabledLayers(
-                                account, mapContentProviderHelper, authority, syncResult,
-                                bundle != null && bundle.getBoolean(EXTRA_RECHECK_SKIPPED, false));
+                        // Vector layers, including SYNC_NONE, already checked their policy in the first pass.
                         if (!isCanceled()) {
                             CollectorProjectCompositionSync.applyPrepared(
                                     getContext(), account, mapContentProviderHelper, projects);
@@ -511,6 +509,17 @@ public class SyncAdapter
                 NgwSyncProgress.beginLayer(pendingChanges(layer));
                 INGWLayer ngwLayer = (INGWLayer) layer;
                 String accountName = ngwLayer.getAccountName();
+                if (layer instanceof NGWVectorLayer && ngwLayer.getSyncType() == SYNC_NONE
+                        && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
+                    // Config-only layers may become uploadable. Do not visit them again after this pass.
+                    try {
+                        ((NGWVectorLayer) layer).syncNgwResourceConfigOnly(authority, syncResult,
+                                bundle != null && bundle.getBoolean(EXTRA_RECHECK_SKIPPED, false));
+                    } finally {
+                        NgwSyncProgress.completeLayer();
+                    }
+                    continue;
+                }
                 if (!mVersions.containsKey(accountName))
                     mVersions.put(accountName, NGWUtil.getNgwVersion(getContext(), accountName));
 
@@ -580,7 +589,9 @@ public class SyncAdapter
                 if (layer instanceof INGWLayer && !account.name.equals(((INGWLayer) layer).getAccountName())) {
                     continue;
                 }
-                if (layer.getPath().toString().equals(lpath)) {
+                if (layer instanceof LayerGroup) {
+                    layersToSync.add(layer);
+                } else if (layer.getPath().toString().equals(lpath)) {
                     layersToSync.add(layer);
                     break;
                 }
@@ -596,7 +607,12 @@ public class SyncAdapter
             if (layer instanceof INGWLayer && !account.name.equals(((INGWLayer) layer).getAccountName())) {
                 continue;
             }
-            if (layer instanceof INGWLayer && ((INGWLayer) layer).getSyncType() == SYNC_NONE) {
+            if (layer instanceof LayerGroup) {
+                layersToSync.add(layer);
+                continue;
+            }
+            if (!(layer instanceof NGWVectorLayer) && layer instanceof INGWLayer
+                    && ((INGWLayer) layer).getSyncType() == SYNC_NONE) {
                 continue;
             }
             if (!((layer instanceof INGWLayer) || (layer instanceof TrackLayer && trackSync))) {
@@ -694,35 +710,7 @@ public class SyncAdapter
         }
     }
 
-    /**
-     * Config refresh plus optional count-driven full snapshot for layers with {@code SYNC_NONE}.
-     */
-    private void syncNgwConfigForSyncDisabledLayers(
-            Account account,
-            LayerGroup layerGroup,
-            String authority,
-            SyncResult syncResult, boolean forceRecheck) {
-        if (isCanceled()) {
-            return;
-        }
-        for (int i = 0; i < layerGroup.getLayerCount(); i++) {
-            if (isCanceled()) {
-                return;
-            }
-            ILayer layer = layerGroup.getLayer(i);
-            if (layer instanceof LayerGroup) {
-                syncNgwConfigForSyncDisabledLayers(
-                        account, (LayerGroup) layer, authority, syncResult, forceRecheck);
-            } else if (layer instanceof NGWVectorLayer) {
-                INGWLayer ngw = (INGWLayer) layer;
-                if (account.name.equals(ngw.getAccountName()) && ngw.getSyncType() == SYNC_NONE) {
-                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "configuration", -1, null, 0, null);
-                    ((NGWVectorLayer) layer).syncNgwResourceConfigOnly(authority, syncResult,
-                            forceRecheck);
-                }
-            }
-        }
-    }
+
 
     @SuppressLint("MissingPermission")
     public static void setSyncPeriod(
