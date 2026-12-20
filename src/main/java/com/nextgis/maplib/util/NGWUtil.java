@@ -568,8 +568,13 @@ public class NGWUtil
                 if (shape != null && reader.peek() != JsonToken.NUMBER) shape.complete = false;
                 feature.setId(reader.nextLong());
             } else if (name.equals(NGWUtil.NGWKEY_GEOM)) {
-
-
+                // A remote row can exist without a drawable geometry. Keep reading its ID
+                // and fields for snapshot reconciliation, but never certify it as complete.
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                    if (shape != null) shape.complete = false;
+                    continue;
+                }
                 String wkt = reader.nextString();
                 if (wkt.startsWith("POINT Z") || wkt.startsWith("MULTIPOINT Z") ||
                         wkt.startsWith("LINESTRING Z") || wkt.startsWith("MULTILINESTRING Z") ||
@@ -587,6 +592,8 @@ public class NGWUtil
             } else if (name.equals(NGWUtil.NGWKEY_EXTENSIONS)) {
                 if (reader.peek() != JsonToken.NULL) {
                     readNGWFeatureAttachments(feature, reader);
+                } else {
+                    reader.nextNull();
                 }
             } else {
                 reader.skipValue();
