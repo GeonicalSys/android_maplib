@@ -58,6 +58,7 @@ import com.nextgis.maplib.util.NGWUtil;
 import com.nextgis.maplib.util.FeatureChanges;
 import com.nextgis.maplib.util.NetworkUtil;
 import com.nextgis.maplib.util.NgwSyncIo;
+import com.nextgis.maplib.util.NgwServerPass;
 import com.nextgis.maplib.util.NgwSyncProgress;
 import com.nextgis.maplib.util.NgwSyncRetryPolicy;
 import com.nextgis.maplib.util.SettingsConstants;
@@ -217,16 +218,21 @@ public class SyncAdapter
                 if (null != mapContentProviderHelper) {
                     Log.d("SSYNC", "mapContentProviderHelper!=null start sync");
 
-                    java.util.Map<com.nextgis.maplib.map.LayerGroup, org.json.JSONObject> projects =
-                            CollectorProjectCompositionSync.prepareDistricts(
-                                    getContext(), account, mapContentProviderHelper);
-                    sync(account, mapContentProviderHelper, authority, syncResult, bundle);
-                    if (!isCanceled()
-                            && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
-                        // Vector layers, including SYNC_NONE, already checked their policy in the first pass.
-                        if (!isCanceled()) {
-                            CollectorProjectCompositionSync.applyPrepared(
-                                    getContext(), account, mapContentProviderHelper, projects);
+                    try (NgwServerPass server = NgwServerPass.account(gisApp.getAccountUrl(account))) {
+                        if (!NgwServerPass.unavailable() && !isCanceled()) {
+                            java.util.Map<com.nextgis.maplib.map.LayerGroup, org.json.JSONObject> projects =
+                                    CollectorProjectCompositionSync.prepareDistricts(
+                                            getContext(), account, mapContentProviderHelper);
+                            if (!NgwServerPass.unavailable() && !isCanceled())
+                                sync(account, mapContentProviderHelper, authority, syncResult, bundle);
+                            if (!NgwServerPass.unavailable() && !isCanceled()
+                                    && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
+                                CollectorProjectCompositionSync.applyPrepared(
+                                        getContext(), account, mapContentProviderHelper, projects);
+                            }
+                        }
+                        if (recordUnavailableServer(syncResult)) {
+                            HyperLog.w(Constants.TAG, "NGW sync: connection failed twice, server deferred for this pass");
                         }
                     }
                 } else {
@@ -264,6 +270,13 @@ public class SyncAdapter
 
     protected static boolean isManualSync(Bundle bundle) {
         return bundle != null && bundle.getBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, false);
+    }
+
+    // Account completion must fail even if optional metadata validation swallowed both IO errors.
+    static boolean recordUnavailableServer(SyncResult result) {
+        if (!NgwServerPass.unavailable()) return false;
+        if (!SyncResultUtil.hasConnectFailed(result)) SyncResultUtil.markConnectFailed(result);
+        return true;
     }
 
     private void buildSyncErrorMessage(SyncResult syncResult) {
@@ -490,6 +503,7 @@ public class SyncAdapter
         for (ILayer layer : layersToSync) {
 //            Log.e("RRFRSH", "sync iterate for " + layer.getName());
 
+            if (NgwServerPass.unavailable()) return;
             if (isCanceled()) {
                 HyperLog.v(Constants.TAG, "SyncAdapter: Sync canceled");
                 return;
@@ -524,6 +538,7 @@ public class SyncAdapter
                     mVersions.put(accountName, NGWUtil.getNgwVersion(getContext(), accountName));
 
                 Pair<Integer, Integer> ver = mVersions.get(accountName);
+                if (NgwServerPass.unavailable() || isCanceled()) return;
                 if (ngwLayer instanceof NGWVectorLayer) {
                     NGWVectorLayer vectorLayer = (NGWVectorLayer) ngwLayer;
                     if (vectorLayer.syncDeferringTransientPullFailure(
@@ -660,7 +675,7 @@ public class SyncAdapter
             String authority,
             SyncResult syncResult)
     {
-        if (layers.isEmpty() || isCanceled()) {
+        if (layers.isEmpty() || isCanceled() || NgwServerPass.unavailable()) {
             return;
         }
 
@@ -680,7 +695,7 @@ public class SyncAdapter
         }
 
         for (NGWVectorLayer layer : layers) {
-            if (isCanceled()) {
+            if (isCanceled() || NgwServerPass.unavailable()) {
                 return;
             }
 

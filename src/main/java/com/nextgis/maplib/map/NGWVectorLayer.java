@@ -63,6 +63,7 @@ import com.nextgis.maplib.util.NgwPullDecision;
 import com.nextgis.maplib.util.NgwSyncNoneReloadDecision;
 import com.nextgis.maplib.util.NgwSnapshotCheckpoint;
 import com.nextgis.maplib.util.NgwSyncIo;
+import com.nextgis.maplib.util.NgwServerPass;
 import com.nextgis.maplib.util.UploadOperationJournal;
 import com.nextgis.maplib.util.LegacyUploadStore;
 import com.nextgis.maplib.util.LegacyUploadLinks;
@@ -1239,6 +1240,10 @@ public class NGWVectorLayer
         // published mobile config) without scheduling a refill.
         com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "configuration", -1, null, 0, null);
         ConfigRefreshOutcome preflightOutcome = tryRefreshServerResourceMetaAndConfig(syncResult);
+        if (NgwServerPass.unavailable() || NgwSyncIo.isCancellationRequested()) {
+            if (!SyncResultUtil.hasConnectFailed(syncResult)) SyncResultUtil.markConnectFailed(syncResult);
+            return;
+        }
         if (preflightOutcome == ConfigRefreshOutcome.NETWORK_UNAVAILABLE) {
             SyncResultUtil.markNetworkUnavailable(syncResult);
             return;
@@ -2606,6 +2611,10 @@ public class NGWVectorLayer
                         getResourceMetaUrl(accountDataForSchema),
                         accountDataForSchema.login,
                         accountDataForSchema.password, syncResult);
+                if (NgwServerPass.unavailable()) {
+                    SyncResultUtil.markConnectFailed(syncResult);
+                    return ConfigRefreshOutcome.FINISH_LAYERSYNC_OK;
+                }
                 JSONObject resource = resourceMeta == null ? null : resourceMeta.optJSONObject("resource");
                 if ((resourceMeta == null && mSyncRequired)
                         || (resource != null && resource.has("id") && resource.optLong("id", -1) != mRemoteId))
@@ -2953,7 +2962,7 @@ public class NGWVectorLayer
                 return NgwFeatureCountParser.UNKNOWN;
             }
             NgwSyncIo.registerReadConnection(urlConnection);
-            if (urlConnection.getResponseCode() == HttpURLConnection.HTTP_MOVED_PERM
+            if (NgwServerPass.readStatus(urlConnection) == HttpURLConnection.HTTP_MOVED_PERM
                     && urlConnection.getURL().getProtocol().equals("http")) {
                 sURL = sURL.replace("http", "https");
                 NgwSyncIo.unregisterReadConnection(urlConnection);
@@ -4063,7 +4072,7 @@ public class NGWVectorLayer
                     snapshot.delete();
                 }
                 com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "snapshot_io", 0, null, attempt, e);
-                boolean transientFailure = !NgwSyncIo.isCancellationRequested()
+                boolean transientFailure = !NgwSyncIo.isCancellationRequested() && !NgwServerPass.unavailable()
                         && !(e instanceof NgwSyncResourceBudget.LimitException)
                         && NetworkUtil.isTransientNetworkFailure(e);
                 if (transientFailure && attempt < NGW_SYNC_PULL_MAX_ATTEMPTS) {
@@ -4575,6 +4584,7 @@ public class NGWVectorLayer
 
     protected HttpURLConnection getConnection(AccountUtil.AccountData accountData) throws IOException {
         NgwSyncIo.checkInterrupted();
+        NgwServerPass.checkAvailable();
         URL url = new URL(getFeaturesUrl(accountData));
         HttpURLConnection connection = NgwSyncIo.registerReadConnection(
                 (HttpURLConnection) url.openConnection());
@@ -4586,7 +4596,7 @@ public class NGWVectorLayer
             connection.setRequestProperty("connection", "keep-alive");
             authenticate(accountData, connection);
 
-            if (connection.getResponseCode() == HttpURLConnection.HTTP_MOVED_PERM && url.getProtocol().equals("http")) {
+            if (NgwServerPass.readStatus(connection) == HttpURLConnection.HTTP_MOVED_PERM && url.getProtocol().equals("http")) {
                 NgwSyncIo.unregisterReadConnection(connection);
                 connection.disconnect();
                 NgwSyncIo.checkInterrupted();
@@ -4728,7 +4738,7 @@ public class NGWVectorLayer
                 SyncResultUtil.markConnectFailed(syncResult);
                 return new ExistFeatureResult(null, false, 0);
             } catch (IOException e) {
-                boolean transientNetworkFailure = !NgwSyncIo.isCancellationRequested()
+                boolean transientNetworkFailure = !NgwSyncIo.isCancellationRequested() && !NgwServerPass.unavailable()
                         && NetworkUtil.isTransientNetworkFailure(e);
                 com.nextgis.maplib.util.SyncWorkspaceSession.observe(this, "download_io", 0, null, attempt, e);
                 if (transientNetworkFailure && attempt < NGW_SYNC_PULL_MAX_ATTEMPTS) {

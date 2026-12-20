@@ -33,12 +33,14 @@ public final class NgwSyncProgress {
 
     public static final class Snapshot {
         public final boolean active;
+        public final boolean retryingConnection;
         public final boolean determinate;
         public final int done;
         public final int total;
 
         Snapshot(boolean active, boolean determinate, int done, int total) {
             this.active = active;
+            this.retryingConnection = active && connectionRetry;
             this.determinate = determinate;
             this.done = done;
             this.total = total;
@@ -58,6 +60,15 @@ public final class NgwSyncProgress {
     private static Context appContext;
 
     private static boolean active;
+    private static boolean connectionRetry;
+
+    static void retryingConnection(boolean retry) {
+        synchronized (LOCK) {
+            if (!active || finished || connectionRetry == retry) return;
+            connectionRetry = retry;
+            publishLocked(true);
+        }
+    }
     private static boolean finished;
     private static int accountCount;
     private static int accountsStarted;
@@ -353,6 +364,7 @@ public final class NgwSyncProgress {
     }
 
     private static void resetLocked() {
+        connectionRetry = false;
         active = false;
         finished = false;
         accountCount = 1;

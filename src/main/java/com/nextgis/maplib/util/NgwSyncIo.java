@@ -2,11 +2,19 @@ package com.nextgis.maplib.util;
 
 import com.hypertrack.hyperlog.HyperLog;
 
+import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.net.HttpURLConnection;
 import java.net.URLConnection;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -20,6 +28,51 @@ public final class NgwSyncIo {
     private static final AtomicInteger ACTIVE_OUTBOUND_WRITES = new AtomicInteger();
 
     private NgwSyncIo() { }
+
+    // Some Android transports ignore disconnect while connecting. Never keep the project
+    // lease waiting for the socket timeout after cancellation. Only a GET may enter here.
+    private static final ThreadPoolExecutor CONNECTORS = new ThreadPoolExecutor(
+            0, 4, 15, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
+                Thread thread = new Thread(runnable, "NGW-read-connect");
+                thread.setDaemon(true);
+                return thread;
+            });
+
+    static void connectRead(HttpURLConnection connection) throws IOException {
+        checkInterrupted();
+        Future<Void> connecting;
+        try {
+            connecting = CONNECTORS.submit(() -> {
+                connection.connect();
+                if (Thread.currentThread().isInterrupted()) connection.disconnect();
+                return null;
+            });
+        } catch (RejectedExecutionException busy) {
+            throw new IOException("Previous NGW connections still closing", busy);
+        }
+        try {
+            while (true) {
+                checkInterrupted();
+                try {
+                    connecting.get(150, TimeUnit.MILLISECONDS);
+                    return;
+                } catch (TimeoutException waiting) {
+                    // Poll cancellation only. The connection retains its full timeout.
+                }
+            }
+        } catch (InterruptedException cancelled) {
+            Thread.currentThread().interrupt();
+            throw new InterruptedIOException("Sync cancelled");
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IOException(cause);
+        } finally {
+            connecting.cancel(true);
+        }
+    }
 
     /**
      * Captures the current cancellation generation for one adapter pass.

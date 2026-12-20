@@ -398,7 +398,7 @@ public class NetworkUtil
         }
         NgwSyncIo.registerReadConnection(conn);
         try {
-            int responseCode = conn.getResponseCode();
+            int responseCode = NgwServerPass.readStatus(conn);
             if (FieldTrace.active()) FieldTrace.event("http.response","op",FieldTrace.owner(),"request",System.identityHashCode(conn),"status",responseCode);
             if (responseCode == HttpURLConnection.HTTP_MOVED_PERM && conn.getURL().getProtocol().equals("http")) {
                 targetURL = targetURL.replace("http", "https");
@@ -428,7 +428,7 @@ public class NetworkUtil
             throws IOException
     {
         String method = conn.getRequestMethod();
-        int code = conn.getResponseCode();
+        int code = NgwServerPass.readStatus(conn);
         if (FieldTrace.active()) FieldTrace.event("http.response","op",FieldTrace.owner(),"request",System.identityHashCode(conn),"status",code);
         String message = conn.getResponseMessage();
         HttpResponse response = new HttpResponse(code, message);

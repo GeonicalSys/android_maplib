@@ -290,8 +290,9 @@ key_components:
   responsibility: Compare mutable field schemas in linear field traversal without indexed LinkedList scans, preserving name,
     null, numeric, date and geometry equality semantics.
 - path: maplib/src/main/java/com/nextgis/maplib/util/NgwSyncIo.java
-  responsibility: Scope cancellation by sync generation, close active read-only HTTP connections without making remote mutations
-    ambiguous, expose outbound-write state and preserve cancellation through the account adapter.
+  responsibility: Scope cancellation by sync generation, bound the wait for cancellation during read-only connect, close active
+    reads without interrupting outbound mutations and expose outbound-write state. NgwServerPass counts consecutive connect
+    failures per endpoint and queue.
 - path: maplib/src/main/java/com/nextgis/maplib/util/NgwSyncProgress.java
   responsibility: Session-scoped sync progress from weighted leaf layers and real push/download/apply fractions without inventing
     remaining work or percent text.
@@ -477,10 +478,9 @@ key_components:
   responsibility: Keep metadata-only attachment refresh outside the feature backup gate and compare persisted server metadata
     without byte-size noise.
 - path: maplib/src/main/java/com/nextgis/maplib/datasource/ngw/SyncAdapter.java
-  responsibility: Synchronize account layers in order, own process-wide started/finished state for spinner reconciliation,
-    refresh SYNC_NONE config and count-driven snapshot after the main pass, and retry only transiently failed vector pulls
-    without repeating successful layers. Clear/export local account failure metadata before endSync, retaining exact result
-    ownership and existing lifecycle/counter behavior.
+  responsibility: Synchronize account layers in order, own spinner state, refresh SYNC_NONE config and count-driven snapshots.
+    Retry transient vector failures, but after two failed connections defer that endpoint for the queue and record a connection
+    error before exporting the account result. Keep other servers independent.
 - path: maplib/src/main/java/com/nextgis/maplib/service/NGWSyncService.java
   responsibility: Host Android account synchronization without blocking the main thread while a worker finishes during service
     teardown.
