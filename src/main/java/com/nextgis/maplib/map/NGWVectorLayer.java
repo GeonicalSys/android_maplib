@@ -28,6 +28,8 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SyncResult;
+import android.content.pm.PackageManager;
+import android.os.Bundle;
 import android.database.Cursor;
 import android.os.SystemClock;
 import android.database.sqlite.SQLiteConstraintException;
@@ -2769,14 +2771,17 @@ public class NGWVectorLayer
                 getResourceMetaUrl(account), account.login, account.password);
     }
 
-    private void refreshLisaHistoryFromServer(AccountUtil.AccountData account) {
+    private JSONObject refreshLisaHistoryFromServer(AccountUtil.AccountData account) {
         mVerifiedLisaHistory = null;
         mLisaHistoryMetadataAvailable = false;
         // Local names/types only decide whether to request proof, never whether to omit fields.
         if (account.url != null && mFields != null
                 && LisaHistoryFields.hasCompatibleLocalSchema(mFields.values())) {
-            verifyLisaHistoryMetadata(readResourceMetadataForHistory(account), account.url);
+            JSONObject metadata = readResourceMetadataForHistory(account);
+            verifyLisaHistoryMetadata(metadata, account.url);
+            return metadata;
         }
+        return null;
     }
 
     private boolean repairVerifiedServerMetadata(
@@ -5804,8 +5809,22 @@ public class NGWVectorLayer
         return true;
     }
 
+    private boolean isLisaApplication() {
+        try {
+            Bundle metadata = mContext.getPackageManager().getApplicationInfo(
+                    mContext.getPackageName(), PackageManager.GET_META_DATA).metaData;
+            return metadata != null && "lisa".equals(metadata.getString("com.nextgis.mobile.UPDATE_FLAVOR"));
+        } catch (PackageManager.NameNotFoundException unavailable) {
+            return false;
+        }
+    }
+
     private LegacyUploadRecovery transactionSchema(AccountUtil.AccountData account) throws JSONException {
-        JSONObject meta = readResourceMetadataForHistory(account);
+        return transactionSchema(account, readResourceMetadataForHistory(account));
+    }
+
+    private LegacyUploadRecovery transactionSchema(AccountUtil.AccountData account, JSONObject meta)
+            throws JSONException {
         verifyLisaHistoryMetadata(meta,account.url);
         LegacyUploadRecovery schema = new LegacyUploadRecovery(meta,mRemoteId,mCRS,mAccountName,account.url);
         String cls = meta.getJSONObject("resource").getString("cls");
@@ -5841,21 +5860,27 @@ public class NGWVectorLayer
             com.nextgis.maplib.util.UploadTransactionJournal.Entry transaction =
                     com.nextgis.maplib.util.UploadTransactionJournal.find(db, mPath.getName(), receipt.id);
             if (transaction == null) throw new SQLiteException("Missing reviewed transaction");
+            String allocationBody = "{}";
             if (!transaction.commitStarted) {
+                final JSONObject metadata;
                 final JSONObject currentTypes;
                 final int currentSrs;
                 if (mNgwVersionMajor == 5 && mNgwVersionMinor >= 7) {
-                    LegacyUploadRecovery schema = transactionSchema(account);
+                    metadata = readResourceMetadataForHistory(account);
+                    LegacyUploadRecovery schema = transactionSchema(account, metadata);
                     currentSrs = schema.srs;
                     currentTypes = new JSONObject(schema.transactionTypes);
                 } else {
-                    refreshLisaHistoryFromServer(account);
+                    metadata = refreshLisaHistoryFromServer(account);
                     if (!hasVerifiedLisaHistorySource()) {
                         result.stats.numConflictDetectedExceptions++;
                         return FeaturePushResult.failed();
                     }
                     currentSrs = mVerifiedLisaHistory.resourceSrs();
                     currentTypes = new JSONObject(mVerifiedLisaHistory.fieldTypesJson());
+                }
+                if (transaction.transactionId < 0 && isLisaApplication()) {
+                    allocationBody = com.nextgis.maplib.util.NgwFeatureTransaction.allocationBody(metadata);
                 }
                 if (currentSrs != transaction.resourceSrs) {
                     result.stats.numConflictDetectedExceptions++;
@@ -5878,7 +5903,7 @@ public class NGWVectorLayer
                          com.nextgis.maplib.util.UploadOperationJournal.sending(db, receipt)) {
                 com.nextgis.maplib.util.NgwFeatureTransaction.Result uploaded =
                         com.nextgis.maplib.util.NgwFeatureTransaction.execute(db, receipt, uploadTarget(account),
-                                mRemoteId, account, this::requestFeatureTransaction);
+                                mRemoteId, account, this::requestFeatureTransaction, allocationBody);
                 if (uploaded.accepted) {
                     com.nextgis.maplib.util.UploadOperationJournal.state(db, receipt,
                             com.nextgis.maplib.util.UploadOperationJournal.ACCEPTED,

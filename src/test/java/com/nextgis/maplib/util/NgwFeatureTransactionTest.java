@@ -130,6 +130,40 @@ public class NgwFeatureTransactionTest {
         }
     }
 
+    @Test public void retryOldAllocationAfterEpochRequiredCreatesExactlyOneFeature() throws Exception {
+        JSONObject layer = new JSONObject();
+        JSONObject metadata = new JSONObject().put("feature_layer", layer);
+        assertEquals("{}", NgwFeatureTransaction.allocationBody(metadata));
+        JSONObject versioning = new JSONObject().put("enabled", false);
+        layer.put("versioning", versioning);
+        assertEquals("{}", NgwFeatureTransaction.allocationBody(metadata));
+        versioning.put("enabled", true);
+        try {
+            NgwFeatureTransaction.allocationBody(metadata);
+            fail("Missing epoch must leave the queued creation untouched");
+        } catch (org.json.JSONException expected) { }
+        versioning.put("epoch", 4321);
+        String allocation = NgwFeatureTransaction.allocationBody(metadata);
+        try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
+            UploadOperationJournal.Entry entry = receipt(db, PAYLOAD, 3857, TYPES, true);
+            FakeServer server = new FakeServer();
+            NgwFeatureTransaction.Transport versioned = (method, url, body, account) -> {
+                if (url.endsWith("/transaction/")) {
+                    if ("{}".equals(body)) return response(422, "{\"title\":\"Epoch required\"}");
+                    assertEquals("{\"epoch\":4321}", body);
+                    return server.request(method, url, "{}", account);
+                }
+                return server.request(method, url, body, account);
+            };
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned).retryable);
+            assertEquals(0, server.features);
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned, allocation).accepted);
+            assertTrue(execute(db, entry, server).accepted);
+            assertEquals(1, server.features);
+            assertEquals(1, server.commits);
+        }
+    }
+
     @Test public void reviewedCreationUsesFrozenWkbAndRecordsTheRemoteIdOnce() throws Exception {
         try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
             UploadOperationJournal.Entry entry = receipt(db, PAYLOAD, 3857, TYPES, true);

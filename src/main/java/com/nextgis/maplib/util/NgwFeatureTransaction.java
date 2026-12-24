@@ -57,6 +57,23 @@ public final class NgwFeatureTransaction {
     /** currentTarget must be recomputed from the current workspace, account, URL, login and resource. */
     public static Result execute(SQLiteDatabase db, UploadOperationJournal.Entry receipt, String currentTarget,
             long resourceId, AccountUtil.AccountData account, Transport transport) {
+        return execute(db, receipt, currentTarget, resourceId, account, transport, "{}");
+    }
+
+    /** Use the same resource snapshot as schema validation, never another layer's epoch. */
+    public static String allocationBody(JSONObject metadata) throws JSONException {
+        JSONObject layer = metadata.getJSONObject("feature_layer");
+        if (layer.isNull("versioning")) return "{}";
+        JSONObject versioning = layer.getJSONObject("versioning");
+        if (!versioning.getBoolean("enabled")) return "{}";
+        Object epoch = versioning.get("epoch");
+        if (!(epoch instanceof Integer || epoch instanceof Long) || ((Number) epoch).longValue() <= 0)
+            throw new JSONException("Missing or invalid NGW versioning epoch");
+        return new JSONObject().put("epoch", epoch).toString();
+    }
+
+    public static Result execute(SQLiteDatabase db, UploadOperationJournal.Entry receipt, String currentTarget,
+            long resourceId, AccountUtil.AccountData account, Transport transport, String allocationBody) {
         if (db.inTransaction()) throw new SQLiteException("No transaction HTTP is allowed inside SQLite transactions");
         if (receipt == null || !"create".equals(receipt.operation) || receipt.payload == null)
             return blocked("transaction_requires_creation_receipt");
@@ -96,7 +113,7 @@ public final class NgwFeatureTransaction {
             String collection = base + "/api/resource/" + resourceId + "/feature/transaction/";
             if (UploadTransactionJournal.PREPARED.equals(entry.phase)) {
                 HttpResponse allocated;
-                try { allocated = transport.request("POST", collection, "{}", account); }
+                try { allocated = transport.request("POST", collection, allocationBody, account); }
                 catch (IOException error) {
                     // No feature operation can have been staged without a durably stored tid.
                     return fail(db, entry, null, "transaction_allocation_response_missing", false, true, false);
