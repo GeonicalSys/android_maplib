@@ -23,6 +23,31 @@ public class TrackSendSettingsTest {
         assertTrue(TrackSendSettings.isEnabled(p));
         assertTrue(p.getBoolean(TrackSendSettings.DEFAULT_MIGRATED, false));
     }
+    @Test public void migrationPublishesBothFlagsOnceWithoutWaitingForTheDiskOnStartup() {
+        SharedPreferences backing = preferences();
+        backing.edit().putBoolean(SettingsConstants.KEY_PREF_TRACK_SEND, false).commit();
+        int[] writes = {0};
+        ClassLoader loader = getClass().getClassLoader();
+        SharedPreferences observed = (SharedPreferences) java.lang.reflect.Proxy.newProxyInstance(
+                loader, new Class<?>[]{SharedPreferences.class}, (preferences, method, args) -> {
+                    if (!"edit".equals(method.getName())) return method.invoke(backing, args);
+                    SharedPreferences.Editor delegate = backing.edit();
+                    return java.lang.reflect.Proxy.newProxyInstance(loader,
+                            new Class<?>[]{SharedPreferences.Editor.class}, (editor, action, values) -> {
+                                assertNotEquals("The UI cannot wait on the preference writer", "commit", action.getName());
+                                if ("apply".equals(action.getName())) writes[0]++;
+                                Object result = action.invoke(delegate, values);
+                                return result == delegate ? editor : result;
+                            });
+                });
+        TrackSendSettings.migrateDefault(observed);
+        assertTrue(TrackSendSettings.isEnabled(backing));
+        assertTrue(backing.getBoolean(TrackSendSettings.DEFAULT_MIGRATED, false));
+        backing.edit().putBoolean(SettingsConstants.KEY_PREF_TRACK_SEND, false).apply();
+        TrackSendSettings.migrateDefault(observed);
+        assertFalse(TrackSendSettings.isEnabled(backing));
+        assertEquals(1, writes[0]);
+    }
     @Test public void explicitOptOutSurvivesSubsequentStartup() {
         SharedPreferences p = preferences();
         TrackSendSettings.migrateDefault(p);

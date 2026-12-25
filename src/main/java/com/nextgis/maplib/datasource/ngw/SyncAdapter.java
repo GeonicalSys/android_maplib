@@ -58,6 +58,7 @@ import com.nextgis.maplib.util.NGWUtil;
 import com.nextgis.maplib.util.FeatureChanges;
 import com.nextgis.maplib.util.NetworkUtil;
 import com.nextgis.maplib.util.NgwSyncIo;
+import com.nextgis.maplib.util.NgwServerPass;
 import com.nextgis.maplib.util.NgwSyncProgress;
 import com.nextgis.maplib.util.NgwSyncRetryPolicy;
 import com.nextgis.maplib.util.SettingsConstants;
@@ -217,15 +218,21 @@ public class SyncAdapter
                 if (null != mapContentProviderHelper) {
                     Log.d("SSYNC", "mapContentProviderHelper!=null start sync");
 
-                    sync(account, mapContentProviderHelper, authority, syncResult, bundle);
-                    if (!isCanceled()
-                            && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
-                        syncNgwConfigForSyncDisabledLayers(
-                                account, mapContentProviderHelper, authority, syncResult,
-                                bundle != null && bundle.getBoolean(EXTRA_RECHECK_SKIPPED, false));
-                        if (!isCanceled()) {
-                            CollectorProjectCompositionSync.runApplyForAccount(
-                                    getContext(), account, mapContentProviderHelper);
+                    try (NgwServerPass server = NgwServerPass.account(gisApp.getAccountUrl(account))) {
+                        if (!NgwServerPass.unavailable() && !isCanceled()) {
+                            java.util.Map<com.nextgis.maplib.map.LayerGroup, org.json.JSONObject> projects =
+                                    CollectorProjectCompositionSync.prepareDistricts(
+                                            getContext(), account, mapContentProviderHelper);
+                            if (!NgwServerPass.unavailable() && !isCanceled())
+                                sync(account, mapContentProviderHelper, authority, syncResult, bundle);
+                            if (!NgwServerPass.unavailable() && !isCanceled()
+                                    && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
+                                CollectorProjectCompositionSync.applyPrepared(
+                                        getContext(), account, mapContentProviderHelper, projects);
+                            }
+                        }
+                        if (recordUnavailableServer(syncResult)) {
+                            HyperLog.w(Constants.TAG, "NGW sync: connection failed twice, server deferred for this pass");
                         }
                     }
                 } else {
@@ -263,6 +270,13 @@ public class SyncAdapter
 
     protected static boolean isManualSync(Bundle bundle) {
         return bundle != null && bundle.getBoolean(ContentResolver.SYNC_EXTRAS_MANUAL, false);
+    }
+
+    // Account completion must fail even if optional metadata validation swallowed both IO errors.
+    static boolean recordUnavailableServer(SyncResult result) {
+        if (!NgwServerPass.unavailable()) return false;
+        if (!SyncResultUtil.hasConnectFailed(result)) SyncResultUtil.markConnectFailed(result);
+        return true;
     }
 
     private void buildSyncErrorMessage(SyncResult syncResult) {
@@ -489,6 +503,7 @@ public class SyncAdapter
         for (ILayer layer : layersToSync) {
 //            Log.e("RRFRSH", "sync iterate for " + layer.getName());
 
+            if (NgwServerPass.unavailable()) return;
             if (isCanceled()) {
                 HyperLog.v(Constants.TAG, "SyncAdapter: Sync canceled");
                 return;
@@ -508,10 +523,22 @@ public class SyncAdapter
                 NgwSyncProgress.beginLayer(pendingChanges(layer));
                 INGWLayer ngwLayer = (INGWLayer) layer;
                 String accountName = ngwLayer.getAccountName();
+                if (layer instanceof NGWVectorLayer && ngwLayer.getSyncType() == SYNC_NONE
+                        && (bundle == null || bundle.getString(ACTION_LPATH) == null)) {
+                    // Config-only layers may become uploadable. Do not visit them again after this pass.
+                    try {
+                        ((NGWVectorLayer) layer).syncNgwResourceConfigOnly(authority, syncResult,
+                                bundle != null && bundle.getBoolean(EXTRA_RECHECK_SKIPPED, false));
+                    } finally {
+                        NgwSyncProgress.completeLayer();
+                    }
+                    continue;
+                }
                 if (!mVersions.containsKey(accountName))
                     mVersions.put(accountName, NGWUtil.getNgwVersion(getContext(), accountName));
 
                 Pair<Integer, Integer> ver = mVersions.get(accountName);
+                if (NgwServerPass.unavailable() || isCanceled()) return;
                 if (ngwLayer instanceof NGWVectorLayer) {
                     NGWVectorLayer vectorLayer = (NGWVectorLayer) ngwLayer;
                     if (vectorLayer.syncDeferringTransientPullFailure(
@@ -577,7 +604,9 @@ public class SyncAdapter
                 if (layer instanceof INGWLayer && !account.name.equals(((INGWLayer) layer).getAccountName())) {
                     continue;
                 }
-                if (layer.getPath().toString().equals(lpath)) {
+                if (layer instanceof LayerGroup) {
+                    layersToSync.add(layer);
+                } else if (layer.getPath().toString().equals(lpath)) {
                     layersToSync.add(layer);
                     break;
                 }
@@ -593,7 +622,12 @@ public class SyncAdapter
             if (layer instanceof INGWLayer && !account.name.equals(((INGWLayer) layer).getAccountName())) {
                 continue;
             }
-            if (layer instanceof INGWLayer && ((INGWLayer) layer).getSyncType() == SYNC_NONE) {
+            if (layer instanceof LayerGroup) {
+                layersToSync.add(layer);
+                continue;
+            }
+            if (!(layer instanceof NGWVectorLayer) && layer instanceof INGWLayer
+                    && ((INGWLayer) layer).getSyncType() == SYNC_NONE) {
                 continue;
             }
             if (!((layer instanceof INGWLayer) || (layer instanceof TrackLayer && trackSync))) {
@@ -641,7 +675,7 @@ public class SyncAdapter
             String authority,
             SyncResult syncResult)
     {
-        if (layers.isEmpty() || isCanceled()) {
+        if (layers.isEmpty() || isCanceled() || NgwServerPass.unavailable()) {
             return;
         }
 
@@ -661,7 +695,7 @@ public class SyncAdapter
         }
 
         for (NGWVectorLayer layer : layers) {
-            if (isCanceled()) {
+            if (isCanceled() || NgwServerPass.unavailable()) {
                 return;
             }
 
@@ -691,35 +725,7 @@ public class SyncAdapter
         }
     }
 
-    /**
-     * Config refresh plus optional count-driven full snapshot for layers with {@code SYNC_NONE}.
-     */
-    private void syncNgwConfigForSyncDisabledLayers(
-            Account account,
-            LayerGroup layerGroup,
-            String authority,
-            SyncResult syncResult, boolean forceRecheck) {
-        if (isCanceled()) {
-            return;
-        }
-        for (int i = 0; i < layerGroup.getLayerCount(); i++) {
-            if (isCanceled()) {
-                return;
-            }
-            ILayer layer = layerGroup.getLayer(i);
-            if (layer instanceof LayerGroup) {
-                syncNgwConfigForSyncDisabledLayers(
-                        account, (LayerGroup) layer, authority, syncResult, forceRecheck);
-            } else if (layer instanceof NGWVectorLayer) {
-                INGWLayer ngw = (INGWLayer) layer;
-                if (account.name.equals(ngw.getAccountName()) && ngw.getSyncType() == SYNC_NONE) {
-                    com.nextgis.maplib.util.SyncWorkspaceSession.observe(layer, "configuration", -1, null, 0, null);
-                    ((NGWVectorLayer) layer).syncNgwResourceConfigOnly(authority, syncResult,
-                            forceRecheck);
-                }
-            }
-        }
-    }
+
 
     @SuppressLint("MissingPermission")
     public static void setSyncPeriod(

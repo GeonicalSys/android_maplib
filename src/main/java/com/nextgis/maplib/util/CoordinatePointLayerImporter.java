@@ -65,6 +65,7 @@ public final class CoordinatePointLayerImporter {
         try (InputStream source = inputStream) {
             try {
                 result = CoordinatePointParser.parse(source, format, writer);
+                FieldTrace.event("import.parsed","type",String.valueOf(format),"points",result.getPointCount());
             } catch (ParserConfigurationException | SAXException exception) {
                 if (progressor != null && progressor.isCanceled()) {
                     throw new NGException(layer.getContext().getString(R.string.error_coordinate_file_cancelled));
@@ -76,6 +77,7 @@ public final class CoordinatePointLayerImporter {
                 throw new NGException(layer.getContext().getString(R.string.error_coordinate_file_empty));
             }
             database.setTransactionSuccessful();
+            FieldTrace.event("import.prepared");
         } finally {
             if (database.inTransaction()) {
                 database.endTransaction();

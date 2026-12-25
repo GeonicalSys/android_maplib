@@ -15,13 +15,24 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * Resolves the Web GIS group with keyname {@link LisaCatalog#KEYNAME} and lists
- * collector projects under it.
+ * Lists readable projects for one connection. The old bounded group API is kept for
+ * callers that explicitly request the group with keyname {@link LisaCatalog#KEYNAME}.
  */
 public final class LisaCatalogLookup {
     private static final int MAX_GROUPS = 200;
 
     private LisaCatalogLookup() {
+    }
+
+    public static List<LisaCatalog.Ref> listAccessibleProjects(Connection connection) {
+        if (connection == null) return null;
+        try {
+            return CollectorCatalog.list(NGWUtil.getBaseUrl(connection.getURL()), url ->
+                    NetworkUtil.get(url,connection.getLogin(),connection.getPassword(),false));
+        } catch (IOException | JSONException | RuntimeException unavailable) {
+            HyperLog.w(Constants.TAG,"Web GIS project list unavailable: "+unavailable.getClass().getSimpleName());
+            return null;
+        }
     }
 
     public static LisaCatalog.Ref findCatalog(Connection connection) {
@@ -84,6 +95,9 @@ public final class LisaCatalogLookup {
                 return null;
             }
             JSONObject data = new JSONObject(response.getResponseBody());
+            JSONObject resource = LisaCatalog.unwrapResource(data);
+            if (resource.getLong("id") != remoteId
+                    || !LisaCatalog.COLLECTOR_CLS.equals(resource.getString("cls"))) return null;
             return new CollectorResource(data, connection);
         } catch (IOException | JSONException | RuntimeException e) {
             HyperLog.exception(Constants.TAG, e);

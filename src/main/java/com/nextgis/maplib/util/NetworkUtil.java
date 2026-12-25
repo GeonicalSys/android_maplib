@@ -344,6 +344,9 @@ public class NetworkUtil
         conn.setRequestProperty("Accept", "*/*");
         conn.setRequestProperty("connection", "keep-alive");
 
+        if (FieldTrace.active()) FieldTrace.event("http.start","op",FieldTrace.owner(),"request",System.identityHashCode(conn),
+                "method",method,"tls",conn instanceof HttpsURLConnection,
+                "local","127.0.0.1".equals(conn.getURL().getHost())||"localhost".equals(conn.getURL().getHost()));
         return isValidUri(targetURL) ? conn : null;
     }
 
@@ -373,6 +376,7 @@ public class NetworkUtil
         ByteArrayOutputStream baos = new ByteArrayOutputStream();
         FileUtil.copyStream(is, baos, buffer, Constants.IO_BUFFER_SIZE);
         byte[] bytesReceived = baos.toByteArray();
+        if (FieldTrace.active()) FieldTrace.event("http.body", "bytes", bytesReceived.length);
         baos.close();
         is.close();
 
@@ -394,7 +398,8 @@ public class NetworkUtil
         }
         NgwSyncIo.registerReadConnection(conn);
         try {
-            int responseCode = conn.getResponseCode();
+            int responseCode = NgwServerPass.readStatus(conn);
+            if (FieldTrace.active()) FieldTrace.event("http.response","op",FieldTrace.owner(),"request",System.identityHashCode(conn),"status",responseCode);
             if (responseCode == HttpURLConnection.HTTP_MOVED_PERM && conn.getURL().getProtocol().equals("http")) {
                 targetURL = targetURL.replace("http", "https");
                 getStream(targetURL, username, password, outputStream);
@@ -423,7 +428,8 @@ public class NetworkUtil
             throws IOException
     {
         String method = conn.getRequestMethod();
-        int code = conn.getResponseCode();
+        int code = NgwServerPass.readStatus(conn);
+        if (FieldTrace.active()) FieldTrace.event("http.response","op",FieldTrace.owner(),"request",System.identityHashCode(conn),"status",code);
         String message = conn.getResponseMessage();
         HttpResponse response = new HttpResponse(code, message);
 

@@ -8,6 +8,18 @@ import org.junit.Test;
 
 public class CollectorProjectCompositionSyncTest {
     @Test
+    public void districtChangeAndRemoval() throws Exception {
+        org.json.JSONObject items = new org.json.JSONObject().put("district", "north");
+        org.json.JSONObject envelope = new org.json.JSONObject().put("resmeta",
+                new org.json.JSONObject().put("items", items));
+        assertEquals("north", CollectorProjectCompositionSync.readProjectDistrict(envelope));
+        items.put("district", " south ");
+        assertEquals("south", CollectorProjectCompositionSync.readProjectDistrict(envelope));
+        items.remove("district");
+        assertEquals(null, CollectorProjectCompositionSync.readProjectDistrict(envelope));
+    }
+
+    @Test
     public void acceptsOnlyStyleClassesAlreadySupportedByConnection() {
         assertTrue(CollectorProjectCompositionSync.isSupportedRasterStyle(
                 "qgis_vector_style"));

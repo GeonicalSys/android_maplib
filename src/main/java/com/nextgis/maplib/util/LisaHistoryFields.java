@@ -46,14 +46,16 @@ public final class LisaHistoryFields {
     private final String serverUrl;
     private final long resourceId;
     private final int resourceSrs;
+    private final boolean fieldPoints;
     private final String fieldTypesJson;
 
     private LisaHistoryFields(String accountName, String serverUrl, long resourceId,
-            int resourceSrs, String fieldTypesJson) {
+            int resourceSrs, String fieldTypesJson, boolean fieldPoints) {
         this.accountName = accountName;
         this.serverUrl = serverUrl;
         this.resourceId = resourceId;
         this.resourceSrs = resourceSrs;
+        this.fieldPoints = fieldPoints;
         this.fieldTypesJson = fieldTypesJson;
     }
 
@@ -107,10 +109,12 @@ public final class LisaHistoryFields {
         }
         return verified > 0
                 ? new LisaHistoryFields(accountName, serverUrl, resourceId,
-                        NgwFeatureData.resourceSrs(meta), new JSONObject(fieldTypes).toString()) : null;
+                        NgwFeatureData.resourceSrs(meta), new JSONObject(fieldTypes).toString(),
+                        "field_points".equals(postgis.opt("table")) && "POINT".equals(postgis.opt("geometry_type"))) : null;
     }
 
     public int resourceSrs() { return resourceSrs; }
+    public boolean isFieldPoints() { return fieldPoints; }
     public String fieldTypesJson() { return fieldTypesJson; }
 
     public boolean matchesTarget(String accountName, String serverUrl, long resourceId) {
@@ -146,6 +150,15 @@ public final class LisaHistoryFields {
             }
         }
         return verified > 0;
+    }
+
+    /** Called only after verifying the current PostGIS resource. District is assigned
+     * by the server trigger. Keep it in SQLite, the wire payload and access filters. */
+    public static JSONObject forComparison(JSONObject payload) throws JSONException {
+        JSONObject comparable = withoutServerManagedFields(payload);
+        if (comparable != null && comparable.optJSONObject(NGWUtil.NGWKEY_FIELDS) != null)
+            comparable.getJSONObject(NGWUtil.NGWKEY_FIELDS).remove("district");
+        return comparable;
     }
 
     /** Copies a payload so a frozen upload receipt is never modified by comparison. */

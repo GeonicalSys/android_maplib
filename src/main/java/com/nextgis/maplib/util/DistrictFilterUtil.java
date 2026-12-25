@@ -107,7 +107,7 @@ public final class DistrictFilterUtil {
             Map<String, Field> fields,
             String collectorDistrict)
     {
-        if (isEmpty(collectorDistrict)) {
+        if (isEmpty(collectorDistrict) || collectorDistrict.trim().isEmpty()) {
             return new Decision(false, "", "collector district is empty");
         }
         if (!isSupportedLayerType(ngwLayerType)) {
@@ -137,6 +137,15 @@ public final class DistrictFilterUtil {
             return "";
         }
         return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
+    /** LIKE is a candidate search. A district is one complete, case-sensitive list item. */
+    public static boolean containsDistrict(Object value, String key) {
+        if (!(value instanceof String) || key == null || key.trim().isEmpty()) return false;
+        for (String item : ((String)value).split(",")) {
+            if (item.trim().equals(key.trim())) return true;
+        }
+        return false;
     }
 
     private static boolean isSupportedLayerType(int ngwLayerType) {

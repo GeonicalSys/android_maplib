@@ -18,6 +18,7 @@ public final class UploadOperationJournal {
     private static final String[] METADATA = {"operation_id", "layer", "change_id", "feature_id", "attach_id",
             "operation", "target", "boundary", "state", "remote_id", "reason", "updated"};
     private static final String LEGACY_COLUMNS = "operation_id,layer,change_id,feature_id,attach_id,operation,target,payload,boundary,state,remote_id,reason,updated";
+    public static final String PRESERVED = "preserved";
     public static final String SENDING = "sending", UNCERTAIN = "uncertain",
             ACCEPTED = "accepted", CONFIRMED = "confirmed", REJECTED = "rejected",
             LOCAL_MISSING = "local_missing", RETRY_ALLOWED = "retry_allowed", READ_FAILED="read_failed",
@@ -70,7 +71,41 @@ public final class UploadOperationJournal {
         }
         @Override public void close() {IN_FLIGHT.remove(key);}
     }
-    public static Flight sending(SQLiteDatabase db,Entry entry) {return new Flight(flightKey(db,entry.layer,entry.id));}
+    public static Flight sending(SQLiteDatabase db,Entry entry) {
+        Flight flight = new Flight(flightKey(db,entry.layer,entry.id));
+        trace(entry.id, SENDING, "");
+        return flight;
+    }
+
+    // Only the persisted random operation key can link retries across processes/log files.
+    // Neither server payloads, exception messages nor user-provided identifiers are log fields.
+    static String safeTransition(String id, String state, String reason) {
+        if (id == null || id.length() != 36) return null;
+        try {
+            if (!UUID.fromString(id).toString().equalsIgnoreCase(id)) return null;
+        } catch (IllegalArgumentException invalid) { return null; }
+        String stage;
+        if (SENDING.equals(state)) stage = "sending";
+        else if (ACCEPTED.equals(state)) stage = "remote_id";
+        else if (CONFIRMED.equals(state)) stage = "local_ack";
+        else if (UNCERTAIN.equals(state)) stage = "reconcile";
+        else if (RETRY_PENDING.equals(state)) stage = "retry_pending";
+        else if (REJECTED.equals(state)) stage = "rejected";
+        else if (RETRY_ALLOWED.equals(state)) stage = "retry_allowed";
+        else if (LOCAL_MISSING.equals(state) || READ_FAILED.equals(state)) stage = "local_block";
+        else return null;
+        String cause = reason != null && reason.matches("http_[1-5][0-9]{2}") ? " " + reason
+                : "response_uncertain".equals(reason) ? " lost_reply"
+                : "upload_preparation_failed".equals(reason) ? " preparation" : "";
+        return "sync.operation id=" + id + " stage=" + stage + cause;
+    }
+
+    private static void trace(String id, String state, String reason) {
+        try {
+            String line = safeTransition(id, state, reason);
+            if (line != null) com.hypertrack.hyperlog.HyperLog.i(Constants.TAG, line);
+        } catch (RuntimeException ignored) { /* Diagnostics cannot break the outbox. */ }
+    }
     public static boolean isInFlight(SQLiteDatabase db,String layer,String id) {return IN_FLIGHT.contains(flightKey(db,layer,id));}
 
     private static boolean exists(SQLiteDatabase db) {
@@ -291,6 +326,20 @@ public final class UploadOperationJournal {
         v.put("updated", System.currentTimeMillis());
         if (db.update(TABLE, v, "operation_id=? AND layer=?", new String[]{entry.id, entry.layer}) != 1)
             throw new SQLiteException("Upload receipt is missing");
+        // This records a journal transition, never a substitute for the committed SQLite receipt.
+        trace(entry.id, state, reason);
+    }
+
+    /** An old metadata-only update may need a separate attachment on a field copy.
+     * Extend its evidence with the original file hash, keeping its original metadata. */
+    static void completeFileSnapshot(SQLiteDatabase db, Entry entry, String payload) {
+        if (!db.inTransaction() || !LegacyUploadStore.contains(db, entry.layer, entry.id))
+            throw new SQLiteException("An upgrade snapshot is required");
+        ContentValues row = new ContentValues();
+        row.put("payload", payload);
+        if (db.update(TABLE, row, "layer=? AND operation_id=? AND target=? AND payload=? AND state=?",
+                new String[]{entry.layer,entry.id,entry.target,entry.payload,entry.state}) != 1)
+            throw new SQLiteException("Attachment snapshot changed");
     }
 
     /** Rejected requests can be retried; 5xx or a missing response cannot prove non-creation. */
@@ -307,11 +356,41 @@ public final class UploadOperationJournal {
 
     public static void acknowledge(SQLiteDatabase db,String changes,Entry entry,long featureId,long attachmentId) {
         LayerDatabaseTransaction.run(db,()->{
-            FeatureChanges.acknowledgeRecord(db,changes,entry.changeId,entry.id);
-            if(entry.operation.startsWith("attachment_"))
+            int count = FeatureChanges.acknowledgeRecord(db,changes,entry.changeId,entry.id);
+            if (LegacyUploadStore.contains(db,entry.layer,entry.id)) {
+                if (count != 1) throw new SQLiteException("Upgrade acknowledgement no longer owns its row");
+            } else if(entry.operation.startsWith("attachment_"))
                 FeatureChanges.acknowledgeChangedAttachments(db,changes,featureId,attachmentId,entry.acknowledgedChanges);
             else FeatureChanges.acknowledgeChangedOperations(db,changes,featureId,entry.acknowledgedChanges);
             state(db,entry,CONFIRMED,attachmentId>=0?attachmentId:featureId,"server_confirmed");return null;
+        });
+    }
+
+    /** Enrol only a previously dispatched mutation whose final response was lost.
+     * A new edit (including a different UUID on the same feature) goes straight out. */
+    public static void recoverUnanswered(SQLiteDatabase db, String layer, String changes) {
+        if (!exists(db)) return;
+        String queue = "\"" + changes.replace("\"", "\"\"") + "\"";
+        LayerDatabaseTransaction.run(db, () -> {
+            List<Long> records = new java.util.ArrayList<>();
+            List<String> targets = new java.util.ArrayList<>();
+            String sql = "SELECT r.operation_id,r.change_id,r.target FROM " + TABLE + " r JOIN " + queue
+                    + " q ON q." + FeatureChanges.OPERATION_UUID + "=r.operation_id AND q."
+                    + Constants.FIELD_ID + "=r.change_id AND q." + Constants.FIELD_FEATURE_ID + "=r.feature_id"
+                    + " WHERE r.layer=? AND r.operation IN ('update','delete','attachment_update','attachment_delete')"
+                    + " AND (r.state IN (?,?) OR (r.state=? AND (r.reason IN ('response_uncertain','http_408')"
+                    + " OR r.reason GLOB 'http_5[0-9][0-9]')))";
+            try (Cursor c = db.rawQuery(sql,new String[]{layer,SENDING,UNCERTAIN,RETRY_PENDING})) {
+                while (c.moveToNext()) {
+                    String id = c.getString(0);
+                    if (isInFlight(db,layer,id) || LegacyUploadStore.contains(db,layer,id)) continue;
+                    records.add(c.getLong(1));
+                    targets.add(c.getString(2));
+                }
+            }
+            for (int i=0; i<records.size(); i++)
+                LegacyUploadStore.follow(db,layer,changes,records.get(i),targets.get(i));
+            return null;
         });
     }
 

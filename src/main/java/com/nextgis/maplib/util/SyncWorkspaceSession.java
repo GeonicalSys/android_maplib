@@ -28,8 +28,65 @@ public final class SyncWorkspaceSession implements AutoCloseable {
     private final Observer observer;
     private volatile boolean failed, closed;
 
+    /** A structured diagnostic, never a payload, path, coordinate, file name or response body. */
+    public static final class Recovery {
+        public final String operationId, operation, decision;
+        public final long feature, file, remote, resource;
+        public final int fields, files;
+
+        private Recovery(UploadOperationJournal.Entry entry, long resource, String decision, long remote,
+                         int fields, int files) {
+            this.operationId = java.util.UUID.fromString(entry.id).toString();
+            this.operation = entry.operation;
+            this.feature = entry.featureId;
+            this.file = entry.attachId;
+            this.resource = resource;
+            this.decision = decision;
+            this.remote = remote;
+            this.fields = fields;
+            this.files = files;
+        }
+    }
+
+    public static void recovery(UploadOperationJournal.Entry entry, long resource, String decision,
+                                long remote, int fields, int files) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.recovery(new Recovery(entry,resource,decision,remote,fields,files));
+        } catch (RuntimeException ignored) {
+            android.util.Log.w(Constants.TAG, "Recovery diagnostics unavailable");
+        }
+    }
+
     public interface Observer {
+        default void recovery(Recovery step) { }
         void observe(ILayer layer, String phase, int status, String requestId, int attempt, Throwable error);
+        default void confirmed(ILayer layer, String kind, long feature, long attachment) { }
+        default void plan(ILayer layer, android.database.sqlite.SQLiteDatabase db, String table) { }
+    }
+
+    public static void plan(ILayer layer, android.database.sqlite.SQLiteDatabase db, String table) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.plan(layer, db, table);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(Constants.TAG, "Synchronization plan unavailable");
+        }
+    }
+
+    /** Counts only acknowledged queue entries. Keep local row IDs out of network diagnostics. */
+    public static void confirmed(ILayer layer, String kind, long feature, long attachment) {
+        SyncWorkspaceSession owner = current();
+        if (owner == null || owner.observer == null) return;
+        try {
+            owner.observer.confirmed(layer, kind, feature, attachment);
+        } catch (RuntimeException unavailable) {
+            android.util.Log.w(Constants.TAG, "Synchronization counters unavailable", unavailable);
+        }
+        observe(layer, kind.startsWith("attachment_") ? "attachment_confirmed" : "feature_confirmed",
+                -1, null, 0, null);
     }
 
     public SyncWorkspaceSession(MapContentProviderHelper map) {

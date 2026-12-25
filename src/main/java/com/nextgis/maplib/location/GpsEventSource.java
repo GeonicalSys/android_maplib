@@ -304,6 +304,7 @@ public class GpsEventSource {
     }
 
     public void addRecordingListener(RecordingListener listener) {
+        com.nextgis.maplib.util.FieldTrace.event("location.subscribe_recording");
         if (recorders.containsKey(listener)) return;
         // Buffered fixes from before Start must not become the new track's first vertices.
         recorders.put(listener, SystemClock.elapsedRealtimeNanos());
@@ -311,6 +312,7 @@ public class GpsEventSource {
     }
 
     public void removeRecordingListener(RecordingListener listener) {
+        com.nextgis.maplib.util.FieldTrace.event("location.unsubscribe_recording");
         recorders.remove(listener);
         refreshLocationRequests();
     }
@@ -391,10 +393,12 @@ public class GpsEventSource {
     public void setRecoveryReporter(RecoveryReporter reporter) { recoveryReporter = reporter; }
 
     public void acquireBackgroundUpdates(Object owner) {
+        com.nextgis.maplib.util.FieldTrace.event("location.background_start");
         if (owner != null && backgroundClients.add(owner)) refreshLocationRequests();
     }
 
     public void releaseBackgroundUpdates(Object owner) {
+        com.nextgis.maplib.util.FieldTrace.event("location.background_stop");
         if (backgroundClients.remove(owner)) refreshLocationRequests();
     }
 
@@ -747,6 +751,9 @@ public class GpsEventSource {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("schema_version", 4);
         snapshot.put("phase", update.phase);
+        // Same monotonic clock as the fix and callback. The platform probe may run later.
+        snapshot.put("observation_elapsed_ms", now);
+        snapshot.put("awake_tick_gap_ms", tickGap < 0 || sleepGap < 0 ? -1L : Math.max(0L, tickGap - sleepGap));
         snapshot.put("reason", update.reason.wireName());
         snapshot.put("episode_id", update.episodeId);
         snapshot.put("waiting_ms", update.waitingMs);
@@ -781,7 +788,11 @@ public class GpsEventSource {
         snapshot.put("screen_on", screenOn);
         snapshot.put("power", LocationPowerPolicy.diagnostics(context));
         snapshot.put("filter", getRecordingDiagnostics());
-        if (update.retry) recoveryRetryResult = subscriptions.retryGps() ? "registered" : "failed";
+        if (update.retry) {
+            long beforeRetry = SystemClock.elapsedRealtime();
+            recoveryRetryResult = subscriptions.retryGps() ? "registered" : "failed";
+            snapshot.put("registration_duration_ms", SystemClock.elapsedRealtime() - beforeRetry);
+        }
         snapshot.put("retry_attempted", update.retryAttempted);
         if (update.retryAttempted) snapshot.put("subscription_retry", recoveryRetryResult);
         snapshot.put("history", recoveryPolicy.history());

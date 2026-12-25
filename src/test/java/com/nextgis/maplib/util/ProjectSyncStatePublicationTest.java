@@ -35,6 +35,78 @@ import static org.junit.Assert.*;
 public class ProjectSyncStatePublicationTest {
     private static final long WAIT_SECONDS = 5;
 
+    @Test public void snapshotCountsReadyObjectsAndUploadsAndSurvivesQueueChanges() {
+        Context app = RuntimeEnvironment.getApplication();
+        String path = path("plan");
+        ProjectSyncState.Tally tally = new ProjectSyncState.Tally();
+        try (android.database.sqlite.SQLiteDatabase db = android.database.sqlite.SQLiteDatabase.create(null)) {
+            FeatureChanges.initialize(db, "outbox");
+            db.execSQL("INSERT INTO outbox(feature_id,operation,attach_id,attach_operation) VALUES "
+                    + "(1,?,-1,0),(1,?,-1,0),(2,?,-1,0),(2,?,-1,0),(1,?,9,?),(1,?,9,?),(1,?,10,?)",
+                    new Object[]{Constants.CHANGE_OPERATION_NEW, Constants.CHANGE_OPERATION_CHANGED,
+                            Constants.CHANGE_OPERATION_NEW, Constants.CHANGE_OPERATION_TEMP,
+                            Constants.CHANGE_OPERATION_ATTACH, Constants.CHANGE_OPERATION_NEW,
+                            Constants.CHANGE_OPERATION_ATTACH, Constants.CHANGE_OPERATION_NEW,
+                            Constants.CHANGE_OPERATION_ATTACH, Constants.CHANGE_OPERATION_DELETE});
+            tally.plan("a", db, "outbox");
+            db.delete("outbox", null, null);
+            tally.plan("a", db, "outbox");
+        }
+        tally.count("a", "create", 42, -1);
+        tally.observe(null, "attachment_create", 403, null, 0, null);
+        tally.failure(SyncResultUtil.FAILURE_CONNECT);
+        assertTrue(tally.save(app, path, "p", ProjectSyncState.Outcome.PARTIAL));
+        ProjectSyncState.Attempt saved = ProjectSyncState.lastAttempt(app, path, "p");
+        assertEquals(1, saved.plannedObjects);
+        assertEquals(1, saved.plannedFiles);
+        assertEquals(0, saved.attachments);
+        assertEquals("access", saved.problem);
+        assertTrue(new ProjectSyncState.Tally().save(app, path, "p", ProjectSyncState.Outcome.CANCELLED));
+        assertEquals(-1, ProjectSyncState.lastAttempt(app, path, "p").plannedFiles);
+        assertEquals("", ProjectSyncState.lastAttempt(app, path, "p").problem);
+    }
+
+    @Test public void operationTraceOnlyAcceptsUuidAndKnownTransitions() {
+        String id = UUID.randomUUID().toString();
+        assertEquals("sync.operation id=" + id + " stage=reconcile http_503",
+                UploadOperationJournal.safeTransition(id, UploadOperationJournal.UNCERTAIN, "http_503"));
+        assertEquals("sync.operation id=" + id + " stage=local_ack",
+                UploadOperationJournal.safeTransition(id, UploadOperationJournal.CONFIRMED, "http_503\nform content"));
+        assertNull(UploadOperationJournal.safeTransition("not an operation", UploadOperationJournal.SENDING, ""));
+        assertNull(UploadOperationJournal.safeTransition(id, "user data", ""));
+    }
+
+    @Test public void attemptsDeduplicateAcksAndNeverMoveTheProjectClock() {
+        Context app = RuntimeEnvironment.getApplication();
+        String path = path("attempt");
+        assertTrue(ProjectSyncState.markComplete(app, path, 1234));
+        ProjectSyncState.Tally tally = new ProjectSyncState.Tally();
+        tally.count("a", "create", 1, -1);
+        tally.count("a", "create", 1, -1);
+        tally.count("a", "update", 1, -1);
+        tally.count("b", "update", 1, -1);
+        tally.count("b", "update", 1, -1);
+        tally.count("a", "delete", 2, -1);
+        tally.count("a", "attachment_create", 1, 3);
+        tally.count("a", "attachment_create", 1, 3);
+        tally.count("a", "attachment_create", 2, 3);
+        tally.count("a", "attachment_create", 2, 5);
+        tally.count("a", "attachment_delete", 2, 4);
+        assertTrue(tally.save(app, path, "project", ProjectSyncState.Outcome.PARTIAL));
+        ProjectSyncState.Attempt result = ProjectSyncState.lastAttempt(app, path, "project");
+        assertNotNull(result);
+        assertEquals(1, result.created);
+        assertEquals(1, result.updated);
+        assertEquals(1, result.deleted);
+        assertEquals(3, result.attachments);
+        assertEquals(ProjectSyncState.Outcome.PARTIAL, result.outcome);
+        assertNull(ProjectSyncState.lastAttempt(app, path, "different-project"));
+        assertNull(ProjectSyncState.lastAttempt(app, path + "-other", "project"));
+        assertTrue(new ProjectSyncState.Tally().save(app, path, "project", ProjectSyncState.Outcome.CANCELLED));
+        assertEquals(0, ProjectSyncState.lastAttempt(app, path, "project").created);
+        assertEquals(1234, ProjectSyncState.lastComplete(app, path));
+    }
+
     @Test public void failedCommitKeepsPriorClockDuringAndAfterDiskWait() throws Exception {
         MemoryPreferences preferences = new MemoryPreferences();
         Context context = context(preferences);

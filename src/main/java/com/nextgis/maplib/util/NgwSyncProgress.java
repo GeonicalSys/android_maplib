@@ -33,12 +33,14 @@ public final class NgwSyncProgress {
 
     public static final class Snapshot {
         public final boolean active;
+        public final boolean retryingConnection;
         public final boolean determinate;
         public final int done;
         public final int total;
 
         Snapshot(boolean active, boolean determinate, int done, int total) {
             this.active = active;
+            this.retryingConnection = active && connectionRetry;
             this.determinate = determinate;
             this.done = done;
             this.total = total;
@@ -58,6 +60,15 @@ public final class NgwSyncProgress {
     private static Context appContext;
 
     private static boolean active;
+    private static boolean connectionRetry;
+
+    static void retryingConnection(boolean retry) {
+        synchronized (LOCK) {
+            if (!active || finished || connectionRetry == retry) return;
+            connectionRetry = retry;
+            publishLocked(true);
+        }
+    }
     private static boolean finished;
     private static int accountCount;
     private static int accountsStarted;
@@ -353,6 +364,7 @@ public final class NgwSyncProgress {
     }
 
     private static void resetLocked() {
+        connectionRetry = false;
         active = false;
         finished = false;
         accountCount = 1;
@@ -487,7 +499,25 @@ public final class NgwSyncProgress {
             intent.putExtra(EXTRA_DETERMINATE, snapshot.determinate);
             intent.putExtra(EXTRA_ACTIVE, snapshot.active);
             intent.setPackage(context.getPackageName());
-            context.sendBroadcast(intent);
+            publishUi(() -> context.sendBroadcast(intent));
+        }
+    }
+
+    /** Only the UI signal is expendable while Android's system process is restarting. */
+    public static boolean publishUi(Runnable signal) {
+        try {
+            signal.run();
+            return true;
+        } catch (RuntimeException error) {
+            Throwable cause = error;
+            for (int i = 0; i < 6 && cause != null; i++, cause = cause.getCause()) {
+                if (cause instanceof android.os.DeadSystemException
+                        || "android.os.DeadSystemRuntimeException".equals(cause.getClass().getName())) {
+                    FieldTrace.event("sync.display_unavailable", "reason", "dead_system");
+                    return false;
+                }
+            }
+            throw error;
         }
     }
 

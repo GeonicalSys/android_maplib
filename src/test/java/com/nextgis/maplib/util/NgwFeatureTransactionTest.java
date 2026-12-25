@@ -59,6 +59,39 @@ public class NgwFeatureTransactionTest {
         response.setOk(code >= 200 && code < 300); return response;
     }
 
+    @Test public void officeChangeRejectsStaleVersionWithoutUnconditionalOverwrite() throws Exception {
+        JSONObject feature = new JSONObject().put("id",42).put("vid",17);
+        JSONObject patch = new JSONObject().put("fields",new JSONObject().put("count",5));
+        JSONObject layer = new JSONObject();
+        JSONObject meta = new JSONObject().put("feature_layer",layer);
+        java.util.List<String> writes = new java.util.ArrayList<>();
+        NgwFeatureTransaction.Transport endpoint = (method,url,body,account) -> {
+            writes.add(method);
+            try {
+                if (url.endsWith("/transaction/")) {
+                    assertEquals(33,new JSONObject(body).getLong("epoch"));
+                    return response(200,"{\"id\":11}");
+                }
+                assertTrue(url.endsWith("/transaction/11"));
+                if ("PUT".equals(method)) {
+                    JSONObject update = new JSONArray(body).getJSONArray(0).getJSONObject(1);
+                    assertEquals("feature.update",update.getString("action"));
+                    assertEquals(42,update.getLong("fid"));
+                    assertEquals(17,update.getLong("vid"));
+                    assertEquals(5,update.getJSONObject("fields").getLong("count"));
+                    assertFalse(update.has("geom"));
+                    return response(200,"{}");
+                }
+                return response(200,"{\"status\":\"errors\",\"errors\":[[0,{\"error\":\"feature.conflict\"}]]}");
+            } catch (org.json.JSONException error) { throw new IOException(error); }
+        };
+        assertFalse(NgwFeatureTransaction.updateFields(172,42,feature,patch,meta,new JSONObject(TYPES),account(),endpoint));
+        assertTrue(writes.isEmpty());
+        layer.put("versioning",new JSONObject().put("enabled",true).put("epoch",33));
+        assertFalse(NgwFeatureTransaction.updateFields(172,42,feature,patch,meta,new JSONObject(TYPES),account(),endpoint));
+        assertEquals(java.util.Arrays.asList("POST","PUT","POST"),writes);
+    }
+
     private static final class SimulatedDeath extends Error { }
     private static final class Transaction {
         String operation;
@@ -130,6 +163,40 @@ public class NgwFeatureTransactionTest {
         }
     }
 
+    @Test public void retryOldAllocationAfterEpochRequiredCreatesExactlyOneFeature() throws Exception {
+        JSONObject layer = new JSONObject();
+        JSONObject metadata = new JSONObject().put("feature_layer", layer);
+        assertEquals("{}", NgwFeatureTransaction.allocationBody(metadata));
+        JSONObject versioning = new JSONObject().put("enabled", false);
+        layer.put("versioning", versioning);
+        assertEquals("{}", NgwFeatureTransaction.allocationBody(metadata));
+        versioning.put("enabled", true);
+        try {
+            NgwFeatureTransaction.allocationBody(metadata);
+            fail("Missing epoch must leave the queued creation untouched");
+        } catch (org.json.JSONException expected) { }
+        versioning.put("epoch", 4321);
+        String allocation = NgwFeatureTransaction.allocationBody(metadata);
+        try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
+            UploadOperationJournal.Entry entry = receipt(db, PAYLOAD, 3857, TYPES, true);
+            FakeServer server = new FakeServer();
+            NgwFeatureTransaction.Transport versioned = (method, url, body, account) -> {
+                if (url.endsWith("/transaction/")) {
+                    if ("{}".equals(body)) return response(422, "{\"title\":\"Epoch required\"}");
+                    assertEquals("{\"epoch\":4321}", body);
+                    return server.request(method, url, "{}", account);
+                }
+                return server.request(method, url, body, account);
+            };
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned).retryable);
+            assertEquals(0, server.features);
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned, allocation).accepted);
+            assertTrue(execute(db, entry, server).accepted);
+            assertEquals(1, server.features);
+            assertEquals(1, server.commits);
+        }
+    }
+
     @Test public void reviewedCreationUsesFrozenWkbAndRecordsTheRemoteIdOnce() throws Exception {
         try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
             UploadOperationJournal.Entry entry = receipt(db, PAYLOAD, 3857, TYPES, true);
@@ -184,6 +251,31 @@ public class NgwFeatureTransactionTest {
             assertTrue(execute(db, entry, server).accepted);
             assertEquals(2, server.allocations); assertEquals(1, server.features); assertEquals(1, server.commits);
             assertNull(server.transactions.get(1L).operation);
+        }
+    }
+
+    @Test public void epochChangesBeforeCommitAllocateAgainButNeverReplayAnUncertainCommit() throws Exception {
+        try (SQLiteDatabase db = SQLiteDatabase.create(null)) {
+            UploadOperationJournal.Entry entry = receipt(db, PAYLOAD, 3857, TYPES, true);
+            FakeServer server = new FakeServer();
+            List<String> bodies = new ArrayList<>();
+            NgwFeatureTransaction.Transport versioned = (method, url, body, data) -> {
+                if (url.endsWith("/transaction/")) {
+                    bodies.add(body);
+                    return server.request(method, url, "{}", data);
+                }
+                return server.request(method, url, body, data);
+            };
+            server.loseStaging = true;
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned, "{\"epoch\":31}").retryable);
+            server.loseCommit = server.resultsUnavailable = true;
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned, "{\"epoch\":32}").uncertain);
+            server.resultsUnavailable = false;
+            assertTrue(NgwFeatureTransaction.execute(db, entry, TARGET, 172, account(), versioned, "{\"epoch\":33}").accepted);
+            assertEquals(java.util.Arrays.asList("{\"epoch\":31}", "{\"epoch\":32}"), bodies);
+            assertEquals(1, server.commits);
+            assertEquals(1, server.features);
+            assertEquals(server.stagedBodies.get(0), server.stagedBodies.get(1));
         }
     }
 

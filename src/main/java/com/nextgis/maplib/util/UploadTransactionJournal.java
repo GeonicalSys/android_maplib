@@ -258,16 +258,47 @@ public final class UploadTransactionJournal {
     }
 
     static Entry allocated(SQLiteDatabase db, Entry entry, long transactionId) {
+        return allocated(db, entry, transactionId, "{}");
+    }
+
+    // Old archives have a fixed transaction column set. Store the allocation evidence
+    // separately, in the same SQLite transaction as the tid, including the unversioned case.
+    private static void allocationTable(SQLiteDatabase db) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS ngm_upload_allocations (operation_id TEXT PRIMARY KEY,"
+                + "transaction_id INTEGER NOT NULL,body TEXT NOT NULL)");
+    }
+
+    static Entry allocated(SQLiteDatabase db, Entry entry, long transactionId, String body) {
         return mutate(db, entry, (current, values) -> {
             if (!PREPARED.equals(current.phase) || current.transactionId >= 0 || current.commitStarted || transactionId < 0)
                 throw new SQLiteException("Invalid transaction allocation");
+            allocationTable(db);
+            db.execSQL("INSERT OR REPLACE INTO ngm_upload_allocations(operation_id,transaction_id,body) VALUES (?,?,?)",
+                    new Object[]{current.id, transactionId, body});
             values.put("transaction_id", transactionId); values.put("phase", ALLOCATED);
+        });
+    }
+
+    static Entry checkAllocation(SQLiteDatabase db, Entry entry, String body) {
+        if (!ALLOCATED.equals(entry.phase) && !STAGED.equals(entry.phase)) return entry;
+        return mutate(db, entry, (current, values) -> {
+            if (current.commitStarted || current.transactionId != entry.transactionId || !current.phase.equals(entry.phase))
+                throw new SQLiteException("Stale allocation");
+            allocationTable(db);
+            try (Cursor row = db.rawQuery("SELECT body FROM ngm_upload_allocations WHERE operation_id=? AND transaction_id=?",
+                    new String[]{current.id, Long.toString(current.transactionId)})) {
+                if (row.moveToFirst() && body.equals(row.getString(0))) return;
+            }
+            // No commit was attempted. A stale or unproven tid cannot be committed.
+            // Keep the operation, its payload and the frozen acknowledgement set.
+            values.put("transaction_id", -1L);
+            values.put("phase", PREPARED);
         });
     }
 
     static Entry staged(SQLiteDatabase db, Entry entry) {
         return mutate(db, entry, (current, values) -> {
-            if (!ALLOCATED.equals(current.phase) || current.transactionId < 0 || current.commitStarted)
+            if (!ALLOCATED.equals(current.phase) || current.transactionId != entry.transactionId || current.transactionId < 0 || current.commitStarted)
                 throw new SQLiteException("Invalid transaction staging");
             values.put("phase", STAGED);
         });
@@ -275,7 +306,7 @@ public final class UploadTransactionJournal {
 
     static Entry commitStarted(SQLiteDatabase db, Entry entry) {
         return mutate(db, entry, (current, values) -> {
-            if (!STAGED.equals(current.phase) || current.transactionId < 0 || current.commitStarted)
+            if (!STAGED.equals(current.phase) || current.transactionId != entry.transactionId || current.transactionId < 0 || current.commitStarted)
                 throw new SQLiteException("Invalid transaction commit boundary");
             values.put("commit_started", 1); values.put("phase", COMMIT_STARTED);
         });

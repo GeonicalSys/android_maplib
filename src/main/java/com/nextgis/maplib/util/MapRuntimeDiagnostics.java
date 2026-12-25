@@ -27,6 +27,22 @@ public final class MapRuntimeDiagnostics {
     private static final Engine ENGINE = new Engine(new AndroidAdapter());
     private MapRuntimeDiagnostics() {}
 
+    public enum Checkpoint {
+        INIT, MAP_BOOTSTRAP, TRACK_MIGRATION, WORKER_SETUP, READY, TRACK_READ,
+        LAYER_REQUEST, LAYER_CREATE, LAYER_PROMOTED, LAYER_REFUSED, LAYER_TIMEOUT, LAYER_DONE,
+        SYNC_CREATE, SYNC_READY, SYNC_DONE, LOCATION_CREATE, LOCATION_PROMOTED, LOCATION_REFUSED,
+        PREPARE_BACKUP, BACKUP_DONE, RENDER_READY, RENDER_DETACH, RENDER_PRESSURE
+    }
+    private static volatile java.util.function.Consumer<Checkpoint> checkpointObserver;
+    public static void setCheckpointObserver(java.util.function.Consumer<Checkpoint> listener) {
+        checkpointObserver = listener;
+    }
+    public static void checkpoint(Checkpoint stage) {
+        java.util.function.Consumer<Checkpoint> observer = checkpointObserver;
+        if (observer == null || stage == null) return;
+        try { observer.accept(stage); } catch (RuntimeException ignored) { }
+    }
+
     public static void initialize(Context context, String version, int build, String revision) {
         ((AndroidAdapter) ENGINE.adapter).journal = new File(context.getFilesDir(), "map-runtime-diagnostics.json");
         ((AndroidAdapter) ENGINE.adapter).context = context.getApplicationContext();
@@ -39,6 +55,12 @@ public final class MapRuntimeDiagnostics {
         MAPLIBRE_INITIALIZATION("maplibre_initialization"),
         LAYER_CONFIG_READ("layer_config_read"),
         LAYER_CONFIG_PARSE("layer_config_parse"),
+        SPATIAL_INDEX_READ("spatial_index_read"),
+        SPATIAL_INDEX_REBUILD("spatial_index_rebuild"),
+        TRACK_STORAGE("track_storage"),
+        LOCAL_LOG("local_log"),
+        TRACK_JOBS("track_jobs"),
+        UPLOAD_JOBS("upload_jobs"),
         SQLITE_ROW_COUNT("sqlite_row_count");
 
         private final String label;
@@ -69,14 +91,17 @@ public final class MapRuntimeDiagnostics {
         return trace;
     }
     public static void tileRejected(long requestId, String reason, int active, int queued, Trace trace) {
+        if (FieldTrace.active()) FieldTrace.event("sample.tile_rejected","request",requestId,"queue",queued,"active",active,
+                "reason","queue_full".equals(reason)?"queue_full":"heap_headroom".equals(reason)?"heap_headroom":"other");
         ENGINE.reject(requestId, reason, active, queued, trace);
     }
     public static void tileLoad(int active, int queued) { ENGINE.activeWorkers = active; ENGINE.queued = queued; }
     public static void frameReceived() { ENGINE.lastFrame = now(); }
-    public static void mapState(String state) { ENGINE.mapState = state; }
-    public static void sceneState(String state) { ENGINE.sceneState = state; }
+    public static void mapState(String state) { ENGINE.mapState = state; FieldTrace.event("map.state","state",state); }
+    public static void sceneState(String state) { ENGINE.sceneState = state; FieldTrace.event("map.scene","state",state); }
     /** Before/after counters are observations, not ownership attribution for asynchronous native work. */
     public static SourceScope source(int layerId, String type, String stage) {
+        if (FieldTrace.active()) FieldTrace.event("sample.source","layer",layerId,"type",type,"stage",stage);
         return new SourceScope(ENGINE, layerId, type, stage);
     }
     public enum SqlitePhase {
@@ -114,7 +139,11 @@ public final class MapRuntimeDiagnostics {
         }
         return legacy;
     }
-    public static void observeMemory(Map<String, Object> state) { ENGINE.observeMemory(state); }
+    public static void observeMemory(Map<String, Object> state) {
+        if (state != null && (Boolean.TRUE.equals(state.get("system_low_memory"))
+                || Boolean.TRUE.equals(state.get("global_economy")))) checkpoint(Checkpoint.RENDER_PRESSURE);
+        ENGINE.observeMemory(state);
+    }
     /** Includes a prior-process journal only when the event timestamp belongs to its recorded operation. */
     public static Map<String, Object> forEvent(long timestamp) { return ENGINE.forEvent(timestamp); }
 
@@ -263,6 +292,8 @@ public final class MapRuntimeDiagnostics {
         private final String kind;
         private final Map<String, Object> details = new LinkedHashMap<>();
         private final Map<String, Long> timings = new LinkedHashMap<>();
+        private final Map<String, Integer> stageCalls = new LinkedHashMap<>();
+        private final Map<String, Long> stagePeaks = new LinkedHashMap<>();
         private String phase = "request";
         private long phaseStart;
         private boolean finished;
@@ -287,10 +318,16 @@ public final class MapRuntimeDiagnostics {
         synchronized StartupStep startupStep(StartupPhase next) {
             if (finished) return NO_STARTUP_STEP;
             String enclosing = phase;
+            stageCalls.put(next.label, stageCalls.getOrDefault(next.label, 0) + 1);
             phase(next.label);
+            long startStep = phaseStart;
             return () -> {
                 synchronized (this) {
-                    if (!finished) phase(enclosing);
+                    if (!finished) {
+                        long elapsed = Math.max(0L, engine.adapter.now() - startStep);
+                        stagePeaks.put(next.label, Math.max(stagePeaks.getOrDefault(next.label, 0L), elapsed));
+                        phase(enclosing);
+                    }
                 }
             };
         }
@@ -299,6 +336,8 @@ public final class MapRuntimeDiagnostics {
             synchronized (this) {
                 if (finished) return;
                 phase(error == null ? "finished" : "failed");
+                if (FieldTrace.active()) FieldTrace.event("sample.map_result","kind",kind,"count",count,"failed",error!=null,
+                        "duration",engine.adapter.now()-start);
                 finished = true;
                 details.put("result_count", count);
                 if (error != null && !details.containsKey("error_type")) details.put("error_type", error);
@@ -316,6 +355,11 @@ public final class MapRuntimeDiagnostics {
             result.put("started_at_ms", wall); result.put("observed_at_ms", engine.adapter.wall());
             result.put("elapsed_ms", Math.max(0, now - start));
             result.put("finished", finished); result.put("features_read", readCount);
+            if ("startup".equals(kind)) {
+                result.put("current_segment_ms", Math.max(0, now - phaseStart));
+                result.put("stage_entries", new LinkedHashMap<>(stageCalls));
+                result.put("longest_completed_step_ms", new LinkedHashMap<>(stagePeaks));
+            }
             Map<String, Long> stages = new LinkedHashMap<>(timings);
             stages.put(phase, stages.getOrDefault(phase, 0L) + Math.max(0, now - phaseStart));
             result.put("stage_ms", stages);

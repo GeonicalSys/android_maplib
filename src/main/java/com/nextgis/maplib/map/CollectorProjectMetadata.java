@@ -171,6 +171,10 @@ public class CollectorProjectMetadata {
         return mName;
     }
 
+    void updateDistrict(String district) {
+        mDistrict = district == null || district.trim().isEmpty() ? null : district.trim();
+    }
+
     public String getDistrict() {
         return mDistrict;
     }

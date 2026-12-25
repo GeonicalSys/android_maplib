@@ -14,6 +14,14 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class DistrictFilterUtilTest {
+    @Test public void literalMembershipRejectsSimilarKeys() {
+        assertTrue(DistrictFilterUtil.containsDistrict("west, east", "east"));
+        assertTrue(DistrictFilterUtil.containsDistrict("west,east", "west"));
+        assertFalse(DistrictFilterUtil.containsDistrict("west_2, northwest", "west"));
+        assertFalse(DistrictFilterUtil.containsDistrict(null, "west"));
+        assertFalse(DistrictFilterUtil.containsDistrict("", " "));
+    }
+
 
     @Test
     public void buildFldEqualsQuery_latinValue() {

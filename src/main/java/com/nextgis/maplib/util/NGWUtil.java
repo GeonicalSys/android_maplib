@@ -534,16 +534,47 @@ public class NGWUtil
             List<Field> fields,
             int nSRS)
             throws IOException, IllegalStateException, NumberFormatException, OutOfMemoryError, NGException {
-        final Feature feature = new Feature(Constants.NOT_FOUND, fields);
+        return readNGWFeature(reader, fields, nSRS, null);
+    }
 
+    /** Optional full snapshot check. An explicit null counts as a field, an omission does not. */
+    public static final class SnapshotShape {
+        private final java.util.Set<String> expected = new java.util.HashSet<>();
+        private final java.util.Set<String> seen = new java.util.HashSet<>();
+        private final java.util.Set<String> envelope = new java.util.HashSet<>();
+        private boolean complete = true;
+
+        public SnapshotShape(List<Field> fields) {
+            for (Field field : fields) {
+                if (!expected.add(unwrapQuotation(field.getName()))) complete = false;
+            }
+        }
+
+        public boolean complete() { return complete; }
+    }
+
+    public static Feature readNGWFeature(JsonReader reader, List<Field> fields, int nSRS,
+                                         SnapshotShape shape) throws IOException, NGException {
+        final Feature feature = new Feature(Constants.NOT_FOUND, fields);
+        if (shape != null) {
+            shape.seen.clear();
+            shape.envelope.clear();
+        }
         reader.beginObject();
         while (reader.hasNext()) {
             String name = reader.nextName();
+            if (shape != null && !shape.envelope.add(name)) shape.complete = false;
             if (name.equals(NGWUtil.NGWKEY_ID)) {
+                if (shape != null && reader.peek() != JsonToken.NUMBER) shape.complete = false;
                 feature.setId(reader.nextLong());
             } else if (name.equals(NGWUtil.NGWKEY_GEOM)) {
-
-
+                // A remote row can exist without a drawable geometry. Keep reading its ID
+                // and fields for snapshot reconciliation, but never certify it as complete.
+                if (reader.peek() == JsonToken.NULL) {
+                    reader.nextNull();
+                    if (shape != null) shape.complete = false;
+                    continue;
+                }
                 String wkt = reader.nextString();
                 if (wkt.startsWith("POINT Z") || wkt.startsWith("MULTIPOINT Z") ||
                         wkt.startsWith("LINESTRING Z") || wkt.startsWith("MULTILINESTRING Z") ||
@@ -557,16 +588,22 @@ public class NGWUtil
                 }
                 feature.setGeometry(geom);
             } else if (name.equals(NGWUtil.NGWKEY_FIELDS)) {
-                readNGWFeatureFields(feature, reader, fields);
+                readNGWFeatureFields(feature, reader, fields, shape);
             } else if (name.equals(NGWUtil.NGWKEY_EXTENSIONS)) {
                 if (reader.peek() != JsonToken.NULL) {
                     readNGWFeatureAttachments(feature, reader);
+                } else {
+                    reader.nextNull();
                 }
             } else {
                 reader.skipValue();
             }
         }
         reader.endObject();
+        if (shape != null && (!shape.envelope.contains(NGWKEY_ID) || !shape.envelope.contains(NGWKEY_GEOM)
+                || !shape.envelope.contains(NGWKEY_FIELDS) || !shape.seen.equals(shape.expected))) {
+            shape.complete = false;
+        }
         return feature;
     }
 
@@ -574,9 +611,15 @@ public class NGWUtil
     public static void readNGWFeatureFields(Feature feature, JsonReader reader, List<Field> fields)
             throws IOException, IllegalStateException, NumberFormatException
     {
+        readNGWFeatureFields(feature, reader, fields, null);
+    }
+
+    private static void readNGWFeatureFields(Feature feature, JsonReader reader, List<Field> fields,
+                                             SnapshotShape shape) throws IOException {
         reader.beginObject();
         while (reader.hasNext()) {
             String name = reader.nextName();
+            if (shape != null && !shape.seen.add(name)) shape.complete = false;
             if (reader.peek() == JsonToken.NULL) {
                 reader.skipValue();
             } else {

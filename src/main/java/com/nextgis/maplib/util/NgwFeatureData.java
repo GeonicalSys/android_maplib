@@ -19,6 +19,41 @@ import java.util.Iterator;
 public final class NgwFeatureData {
     private NgwFeatureData() { }
 
+    /** Compare two local snapshots, including added keys. Server projections remain directional. */
+    public static boolean sameSnapshot(JSONObject first, JSONObject second) throws Exception {
+        return sameSubmittedData(first, second) && sameSubmittedData(second, first);
+    }
+
+    /** Return only verified local edits. Null means missing evidence or a competing edit.
+     * An empty object means that all changed values are already on the same server ID. */
+    public static JSONObject pendingEdit(JSONObject baseline, JSONObject local, JSONObject remote) throws Exception {
+        JSONObject patch = new JSONObject();
+        if (baseline.has("geom") != local.has("geom")) return null;
+        if (baseline.has("geom") && !sameGeometry(baseline.getString("geom"),local.getString("geom"))) {
+            if (!(remote.opt("geom") instanceof String)) return null;
+            if (!sameGeometry(local.getString("geom"),remote.getString("geom"))) {
+                if (!sameGeometry(baseline.getString("geom"),remote.getString("geom"))) return null;
+                patch.put("geom",local.getString("geom"));
+            }
+        }
+        JSONObject before = baseline.optJSONObject("fields"), after = local.optJSONObject("fields");
+        if (before == null && after == null) return patch;
+        if (before == null || after == null || before.length()!=after.length()) return null;
+        JSONObject actual = remote.optJSONObject("fields"), fields = new JSONObject();
+        for (Iterator<String> it = before.keys(); it.hasNext();) {
+            String key = it.next();
+            if (!after.has(key)) return null;
+            Object old = before.get(key), value = after.get(key);
+            if (sameValue(old,value)) continue;
+            if (actual == null || !actual.has(key)) return null;
+            if (sameValue(value,actual.get(key))) continue;
+            if (!sameValue(old,actual.get(key))) return null;
+            fields.put(key,value);
+        }
+        if (fields.length()>0) patch.put("fields",fields);
+        return patch;
+    }
+
     public static boolean sameSubmittedData(JSONObject submitted, JSONObject actual) throws Exception {
         Iterator<String> keys = submitted.keys();
         while (keys.hasNext()) {

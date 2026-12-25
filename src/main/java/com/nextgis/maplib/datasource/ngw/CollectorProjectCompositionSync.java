@@ -29,6 +29,8 @@ import com.nextgis.maplib.util.HttpResponse;
 import com.nextgis.maplib.util.LayerConfigDiff;
 import com.nextgis.maplib.util.LayerConfigUtil;
 import com.nextgis.maplib.util.LayerFormHashUtil;
+import com.nextgis.maplib.util.FieldTrace;
+import com.nextgis.maplib.util.SyncWorkspaceSession;
 import com.nextgis.maplib.util.NGWUtil;
 import com.nextgis.maplib.util.NetworkUtil;
 import com.nextgis.maplib.util.NgwResmetaUtil;
@@ -78,21 +80,143 @@ public final class CollectorProjectCompositionSync {
             Context context,
             Account account,
             LayerGroup rootGroup) {
-        runForAccount(context, account, rootGroup, false);
+        runForAccount(context, account, rootGroup, false, null);
     }
 
     public static void runApplyForAccount(
             Context context,
             Account account,
             LayerGroup rootGroup) {
-        runForAccount(context, account, rootGroup, true);
+        runForAccount(context, account, rootGroup, true, null);
+    }
+
+    // A saved district alone cannot certify a fresh selection. Scope the successful
+    // envelope read to its actual workspace pass, even if the map instance survives.
+    private static final Map<SyncWorkspaceSession, Map<LayerGroup, String>> CONFIRMED =
+            new java.util.WeakHashMap<>();
+
+    // A saved editable flag can be one pass behind. Only the current project GET
+    // can establish membership before applyPrepared reconciles the local layers.
+    private static final Map<SyncWorkspaceSession, Map<LayerGroup, PilotSelection>> PILOTS =
+            new java.util.WeakHashMap<>();
+
+    private static final class PilotSelection {
+        final java.util.Set<Long> readOnly = new java.util.HashSet<>();
+        final java.util.Set<Long> attempted = new java.util.HashSet<>();
+    }
+
+    private static synchronized void rememberPilot(SyncWorkspaceSession run, LayerGroup group,
+                                                   JSONObject envelope) throws JSONException {
+        JSONObject resource = envelope.getJSONObject("resource");
+        if (resource.optLong("id") != 1403 || !"collector_project".equals(resource.optString("cls"))
+                || resource.getJSONObject("parent").optLong("id") != 1311
+                || !TextUtils.isEmpty(group.getCollectorDistrict())) return;
+        JSONArray items = extractCollectorProject(envelope).getJSONObject("root_item").getJSONArray("children");
+        PilotSelection selection = new PilotSelection();
+        java.util.Set<Long> seen = new java.util.HashSet<>();
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject item = items.getJSONObject(i);
+            long id = item.getLong("resource_id");
+            if (!"item".equals(item.optString("item_type")) || !seen.add(id)) return;
+            if ((id == 1833 || id == 1838) && "postgis_layer".equals(item.optString("resource_cls"))
+                    && Boolean.FALSE.equals(item.opt("editable")) && Boolean.TRUE.equals(item.opt("syncable"))
+                    && !item.has("filter") && !item.has("where")) selection.readOnly.add(id);
+        }
+        PILOTS.get(run).put(group, selection);
+    }
+
+    public static synchronized Object pilotSelection(LayerGroup group, AccountUtil.AccountData account,
+                                                      long resource, boolean claim) {
+        Map<LayerGroup, PilotSelection> selections = PILOTS.get(SyncWorkspaceSession.current());
+        PilotSelection current = selections == null ? null : selections.get(group);
+        if (current == null || !current.readOnly.contains(resource) || !hasCurrentSelection(group, account)
+                || (claim && !current.attempted.add(resource))) return null;
+        return current;
+    }
+
+    private static String requestScope(LayerGroup group, AccountUtil.AccountData account) {
+        CollectorProjectMetadata meta = group.getCollectorProjectMetadata();
+        return new org.json.JSONArray().put(meta.getProjectUid()).put(meta.getProjectRemoteId())
+                .put(meta.getAccountName()).put(account.url).put(account.login).put(group.getCollectorDistrict())
+                .toString();
+    }
+
+    public static synchronized boolean hasCurrentSelection(LayerGroup group, AccountUtil.AccountData account) {
+        Map<LayerGroup, String> read = CONFIRMED.get(SyncWorkspaceSession.current());
+        return group != null && read != null && group.getCollectorProjectMetadata() != null
+                && requestScope(group, account).equals(read.get(group));
+    }
+
+    // Reuse the project GET for composition. Defer layer changes until after the ordinary exchange.
+    static Map<LayerGroup, JSONObject> prepareDistricts(Context context, Account account, LayerGroup root) {
+        long start = android.os.SystemClock.elapsedRealtime();
+        Map<LayerGroup, JSONObject> envelopes = new java.util.IdentityHashMap<>();
+        SyncWorkspaceSession run = SyncWorkspaceSession.current();
+        Map<LayerGroup, String> confirmed = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
+        if (run != null) synchronized (CollectorProjectCompositionSync.class) {
+            CONFIRMED.put(run, confirmed);
+            PILOTS.put(run, new java.util.IdentityHashMap<>());
+        }
+        List<LayerGroup> groups = new ArrayList<>();
+        collectProjectGroups(root, account.name, groups);
+        for (LayerGroup group : groups) {
+            group.setDistrictUnconfirmed(true);
+            if (Thread.currentThread().isInterrupted()) break;
+            try {
+                CollectorProjectMetadata metadata = group.getCollectorProjectMetadata();
+                AccountUtil.AccountData accountData = AccountUtil.getAccountData(context, account.name);
+                JSONObject envelope = readEnvelope(accountData, metadata);
+                if (envelope == null) continue;
+                if (!envelope.has("resmeta")) {
+                    // Legacy envelopes can still describe the composition. Keep the saved
+                    // district, with no diagnostic comparison for an unconfirmed selection.
+                    envelopes.put(group, envelope);
+                    continue;
+                }
+                String district = readProjectDistrict(envelope);
+                if (!java.util.Objects.equals(district, group.getCollectorDistrict())
+                        || !java.util.Objects.equals(district, metadata.getDistrict())) {
+                    group.setCollectorDistrict(district);
+                    if (!group.save()) {
+                        HyperLog.w(Constants.TAG, LOG_PREFIX + ": district save failed");
+                        continue;
+                    }
+                }
+                group.setDistrictUnconfirmed(false);
+                if (run != null) confirmed.put(group, requestScope(group, accountData));
+                envelopes.put(group, envelope);
+                if (run != null && metadata.getProjectRemoteId() == 1403) {
+                    try { rememberPilot(run, group, envelope); }
+                    catch (JSONException unsupported) { /* Keep ordinary composition and full data sync. */ }
+                }
+            } catch (IOException | JSONException | IllegalStateException unavailable) {
+                HyperLog.w(Constants.TAG, LOG_PREFIX + ": project district unavailable");
+            }
+        }
+        stage("project", start);
+        return envelopes;
+    }
+
+    static void applyPrepared(Context context, Account account, LayerGroup root,
+                              Map<LayerGroup, JSONObject> envelopes) {
+        long start = android.os.SystemClock.elapsedRealtime();
+        try {
+            runForAccount(context, account, root, true, envelopes);
+        } finally {
+            stage("composition", start);
+        }
+    }
+
+    private static void stage(String label, long start) {
+        if (FieldTrace.active()) FieldTrace.event("sync.stage", "stage", label,
+                "ms", android.os.SystemClock.elapsedRealtime() - start);
     }
 
     private static void runForAccount(
             Context context,
             Account account,
             LayerGroup rootGroup,
-            boolean apply) {
+            boolean apply, Map<LayerGroup, JSONObject> envelopes) {
         if (context == null || account == null || rootGroup == null) {
             return;
         }
@@ -118,7 +242,8 @@ public final class CollectorProjectCompositionSync {
                 return;
             }
             CollectorProjectMetadata metadata = projectGroup.getCollectorProjectMetadata();
-            CollectorProjectSnapshot remote = fetchRemoteSnapshot(accountData, metadata);
+            CollectorProjectSnapshot remote = fetchRemoteSnapshot(accountData, metadata,
+                    envelopes != null, envelopes == null ? null : envelopes.get(projectGroup));
             if (remote == null) {
                 HyperLog.w(Constants.TAG, logPrefix(apply) + ": snapshot unavailable projectUid="
                         + metadata.getProjectUid());
@@ -207,21 +332,28 @@ public final class CollectorProjectCompositionSync {
         }
     }
 
+    private static JSONObject readEnvelope(AccountUtil.AccountData data, CollectorProjectMetadata metadata)
+            throws IOException, JSONException {
+        String url = NGWUtil.getResourceUrl(data.url, metadata.getProjectRemoteId());
+        HttpResponse response = NetworkUtil.get(url, data.login, data.password, false);
+        if (response.getResponseCode() != 200) return null;
+        JSONObject root = new JSONObject(response.getResponseBody());
+        JSONObject project = extractCollectorProject(root);
+        if (root.getJSONObject("resource").getLong("id") != metadata.getProjectRemoteId()
+                || project == null || project.getJSONObject("root_item").optJSONArray("children") == null)
+            return null;
+        return root;
+    }
+
     private static CollectorProjectSnapshot fetchRemoteSnapshot(
-            AccountUtil.AccountData accountData,
-            CollectorProjectMetadata metadata) {
+            AccountUtil.AccountData accountData, CollectorProjectMetadata metadata,
+            boolean prepared, JSONObject envelope) {
         if (accountData == null || metadata == null || !metadata.isValid()) {
             return null;
         }
         try {
-            String url = NGWUtil.getResourceUrl(accountData.url, metadata.getProjectRemoteId());
-            HttpResponse response = NetworkUtil.get(url, accountData.login, accountData.password, false);
-            if (!response.isOk()) {
-                HyperLog.w(Constants.TAG, LOG_PREFIX + ": project GET HTTP "
-                        + response.getResponseCode() + " projectUid=" + metadata.getProjectUid());
-                return null;
-            }
-            JSONObject root = new JSONObject(response.getResponseBody());
+            JSONObject root = prepared ? envelope : readEnvelope(accountData, metadata);
+            if (root == null) return null;
             JSONObject collectorProject = extractCollectorProject(root);
             if (collectorProject == null) {
                 HyperLog.w(Constants.TAG, LOG_PREFIX + ": no collector_project in resource "
@@ -233,7 +365,7 @@ public final class CollectorProjectCompositionSync {
                     metadata.getAccountName(),
                     metadata.getProjectRemoteId(),
                     readProjectName(root, metadata.getName()),
-                    readProjectDistrict(root, metadata.getDistrict()));
+                    root.has("resmeta") ? readProjectDistrict(root) : metadata.getDistrict());
             JSONObject rootItem = collectorProject.optJSONObject("root_item");
             snapshot.mMobileJsonConfig = collectorProject.optJSONObject("mobile_json_config");
             JSONArray children = rootItem != null ? rootItem.optJSONArray("children") : null;
@@ -269,9 +401,12 @@ public final class CollectorProjectCompositionSync {
         return TextUtils.isEmpty(name) ? fallback : name;
     }
 
-    private static String readProjectDistrict(JSONObject root, String fallback) {
+    static String readProjectDistrict(JSONObject root) throws JSONException {
+        JSONObject items = root.getJSONObject("resmeta").getJSONObject("items");
+        if (!items.isNull("district") && !(items.get("district") instanceof String))
+            throw new JSONException("Invalid Collector district");
         String district = NgwResmetaUtil.getResmetaItemString(root, "district");
-        return TextUtils.isEmpty(district) ? fallback : district;
+        return district == null || district.isEmpty() ? null : district;
     }
 
     private static void walkCollectorItems(
@@ -347,20 +482,26 @@ public final class CollectorProjectCompositionSync {
             return;
         }
 
-        FormLookupResult formLookup = fetchFirstFormId(accountData, resourceId);
-        if (!formLookup.isComplete()) {
-            snapshot.setIncomplete(true);
-            return;
-        }
-        long formId = formLookup.getFormId();
+        long formStart = android.os.SystemClock.elapsedRealtime();
+        long formId;
         String formHash = "";
-        if (formId > 0L) {
-            FormHashResult formHashResult = fetchFormHash(accountData, formId);
-            if (!formHashResult.isComplete()) {
+        try {
+            FormLookupResult formLookup = fetchFirstFormId(accountData, resourceId);
+            if (!formLookup.isComplete()) {
                 snapshot.setIncomplete(true);
                 return;
             }
-            formHash = formHashResult.getHash();
+            formId = formLookup.getFormId();
+            if (formId > 0L) {
+                FormHashResult formHashResult = fetchFormHash(accountData, formId);
+                if (!formHashResult.isComplete()) {
+                    snapshot.setIncomplete(true);
+                    return;
+                }
+                formHash = formHashResult.getHash();
+            }
+        } finally {
+            stage("forms", formStart);
         }
         String descriptionRaw = envelope != null
                 ? LayerConfigUtil.extractNgwResourceDescriptionJson(envelope)

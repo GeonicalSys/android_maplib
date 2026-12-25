@@ -31,6 +31,22 @@ public class NgwSyncProgressTest {
     }
 
     @Test
+    public void uiDoesNotSwallowOtherSystemOrApplicationFailures() {
+        assertTrue(NgwSyncProgress.publishUi(() -> published.add(NgwSyncProgress.snapshot())));
+        assertEquals(1, published.size());
+        for (RuntimeException failure : new RuntimeException[] {
+                new SecurityException("Android denied broadcast"),
+                new IllegalStateException("android.os.DeadSystemRuntimeException")}) {
+            try {
+                NgwSyncProgress.publishUi(() -> { throw failure; });
+                org.junit.Assert.fail("Expected original failure");
+            } catch (RuntimeException thrown) {
+                org.junit.Assert.assertSame(failure, thrown);
+            }
+        }
+    }
+
+    @Test
     public void layerWeightCapsPushUnits() {
         assertEquals(10, NgwSyncProgress.layerWeight(0));
         assertEquals(15, NgwSyncProgress.layerWeight(5));

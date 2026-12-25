@@ -331,7 +331,8 @@ public abstract class TMSLayer
         } catch (NoSuchAlgorithmException e) {
             throw new IOException("SHA-256 unavailable", e);
         }
-        try (DigestInputStream digestInput = new DigestInputStream(inputStream, digest);
+        try (DigestInputStream digestInput = new DigestInputStream(
+                    new java.io.BufferedInputStream(inputStream, Constants.IO_BUFFER_SIZE), digest);
              ZipInputStream zis = new ZipInputStream(digestInput)) {
             ZipEntry ze;
             while ((ze = zis.getNextEntry()) != null) {

@@ -84,6 +84,7 @@ public class Layer extends Table
     @Override
     public void setVisible(boolean visible)
     {
+        if (com.nextgis.maplib.util.FieldTrace.active()) com.nextgis.maplib.util.FieldTrace.event("layer.visible","layer",getId(),"old",mIsVisible,"visible",visible);
         mIsVisible = visible;
         notifyLayerVisibleChanged();
         //notifyLayerChanged();
