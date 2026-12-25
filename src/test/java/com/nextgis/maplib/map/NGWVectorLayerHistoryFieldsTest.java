@@ -124,6 +124,9 @@ public class NGWVectorLayerHistoryFieldsTest {
             return toJSON();
         }
         JSONObject serialize(boolean nullNumbers) throws Exception {
+            return serialize(nullNumbers, "user data");
+        }
+        JSONObject serialize(boolean nullNumbers, String text) throws Exception {
             try (MatrixCursor cursor = new MatrixCursor(mFields.keySet().toArray(new String[0]))) {
                 Object[] row = new Object[mFields.size()];
                 int i = 0;
@@ -135,7 +138,7 @@ public class NGWVectorLayerHistoryFieldsTest {
                         case "ordinary_integer": row[i] = nullNumbers ? null : 0; break;
                         case "ordinary_long": row[i] = nullNumbers ? null : 0L; break;
                         case "ordinary_real": row[i] = nullNumbers ? null : 0.0; break;
-                        case "created_at_note": row[i] = "user data"; break;
+                        case "created_at_note": row[i] = text; break;
                         default: row[i] = null;
                     }
                     i++;
@@ -238,7 +241,14 @@ public class NGWVectorLayerHistoryFieldsTest {
     }
     private static void assertHistoryPresent(JSONObject fields) {
         for (String name : HISTORY) assertTrue("Generic field lost: " + name, fields.has(name));
-        assertEquals(0L, fields.optLong("deletion_operation_id", -1));
+        assertTrue(fields.isNull("deletion_operation_id"));
+    }
+    private static void assertOrdinaryNulls(JSONObject fields) throws Exception {
+        for (String key : new String[]{"ordinary_integer", "ordinary_long", "ordinary_real"}) {
+            assertTrue(key, fields.has(key));
+            assertTrue(key, fields.isNull(key));
+        }
+        assertEquals("user data", fields.getString("created_at_note"));
     }
     private static void assertOrdinaryZeros(JSONObject fields) throws Exception {
         assertEquals(0, fields.getInt("ordinary_integer"));
@@ -357,17 +367,23 @@ public class NGWVectorLayerHistoryFieldsTest {
             layer.verify(meta);
             JSONObject filtered = fields(layer);
             assertHistoryAbsent(filtered);
-            assertOrdinaryZeros(filtered);
+            assertOrdinaryNulls(filtered);
             assertEquals(4, filtered.length());
             assertEquals("Uploading must retain the old local field set", originalSchema,
                     layer.snapshot().getJSONArray("fields").toString());
         }
     }
 
-    @Test public void genericNumericNullAndRealZeroKeepTheirExistingOutboundValues() throws Exception {
+    @Test public void explicitNullZeroEmptyAndLiteralNullRemainDistinct() throws Exception {
         ProbeLayer layer = new ProbeLayer();
         assertHistoryPresent(fields(layer));
-        assertOrdinaryZeros(fields(layer));
+        assertOrdinaryNulls(fields(layer));
+        JSONObject cleared = layer.serialize(true, null).getJSONObject("fields");
+        assertTrue(cleared.has("created_at_note") && cleared.isNull("created_at_note"));
+        assertFalse(cleared.has("unknown"));
+        for (String text : new String[]{"", "null"}) {
+            assertEquals(text, layer.serialize(false, text).getJSONObject("fields").get("created_at_note"));
+        }
         assertOrdinaryZeros(layer.serialize(false).getJSONObject("fields"));
         assertTrue(fields(layer).isNull("created_at"));
     }
@@ -378,7 +394,7 @@ public class NGWVectorLayerHistoryFieldsTest {
         JSONObject filtered = fields(layer);
         assertHistoryAbsent(filtered);
         assertEquals(4, filtered.length());
-        assertOrdinaryZeros(filtered);
+        assertOrdinaryNulls(filtered);
         assertOrdinaryZeros(layer.serialize(false).getJSONObject("fields"));
         assertFalse(LisaHistoryFields.isServerManaged("Created_at"));
         assertFalse(LisaHistoryFields.isServerManaged("created_at_note"));
@@ -504,7 +520,7 @@ public class NGWVectorLayerHistoryFieldsTest {
         assertEquals(frozen, submitted.toString());
         assertHistoryPresent(submitted.getJSONObject("fields"));
         assertHistoryAbsent(copied.getJSONObject("fields"));
-        assertOrdinaryZeros(copied.getJSONObject("fields"));
+        assertOrdinaryNulls(copied.getJSONObject("fields"));
         copied.getJSONObject("extensions").getJSONArray("attachment").put(13);
         assertEquals(1, submitted.getJSONObject("extensions").getJSONArray("attachment").length());
         JSONObject noFields = new JSONObject().put("id", 5);

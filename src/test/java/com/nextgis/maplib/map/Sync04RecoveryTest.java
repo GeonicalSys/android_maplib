@@ -197,12 +197,18 @@ public class Sync04RecoveryTest {
       String sent;
       try(Cursor c=db.rawQuery("select * from plots where _id="+local,null)){assertTrue(c.moveToFirst());sent=l.cursorToJson(c);}
       JSONObject body=new JSONObject(sent);
-      if(mode.equals("omit"))assertFalse(body.getJSONObject("fields").has("note"));
-      if(mode.equals("explicit")||mode.equals("late"))body.getJSONObject("fields").put("note",JSONObject.NULL);
-      if(mode.equals("number"))assertEquals(0,body.getJSONObject("fields").getInt("computed"));
+      // Freeze the pre-232 request independently of the current outbound serializer.
+      // Older clients omitted cleared text and encoded a missing number as zero.
+      JSONObject payload=body.getJSONObject("fields");
+      if(!mode.equals("clear")&&!mode.equals("empty"))assertSame(JSONObject.NULL,payload.get("note"));
+      if(mode.equals("omit")||mode.equals("number"))payload.remove("note");
+      if(mode.equals("number")){
+          assertSame(JSONObject.NULL,payload.get("computed"));
+          payload.put("computed",0);
+      }
       UploadOperationJournal.Entry op=UploadOperationJournal.begin(db,"plots",ch,record,local,-1,"create",target,()->body.toString(),record);
       long remote=1000+i;
-      JSONObject data=new JSONObject(sent).put("id",remote);
+      JSONObject data=new JSONObject(body.toString()).put("id",remote);
       if(compute)data.getJSONObject("fields").put("computed",77);
       if(!data.getJSONObject("fields").has("note"))data.getJSONObject("fields").put("note",JSONObject.NULL);
       l.server.put(remote,data);

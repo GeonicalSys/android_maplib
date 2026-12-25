@@ -143,7 +143,15 @@ public final class ProjectSyncState {
                 boolean known = !planFailed && !plannedLayers.isEmpty()
                         && (long)created + updated + deleted <= plannedObjects && attachments <= plannedFiles;
                 synchronized (ATTEMPT_LOCK) {
-                    return context.getSharedPreferences(ATTEMPTS, Context.MODE_PRIVATE).edit()
+                    SharedPreferences attempts = context.getSharedPreferences(ATTEMPTS, Context.MODE_PRIVATE);
+                    // An already queued sender can wake up after another one drained the queue.
+                    // Keep the acknowledged result, but publish a new error, repair or full pass.
+                    if (outcome == Outcome.UPLOADED && !planFailed && plannedObjects == 0 && plannedFiles == 0
+                            && acknowledged.isEmpty() && repaired.isEmpty() && problem.isEmpty()
+                            && Outcome.UPLOADED.name().equals(attempts.getString(p + "outcome", ""))) {
+                        return true;
+                    }
+                    return attempts.edit()
                             .putLong(p + "planned_objects", known ? plannedObjects : -1)
                             .putLong(p + "planned_files", known ? plannedFiles : -1)
                             .putString(p + "problem", outcome == Outcome.PARTIAL ? problem : "")

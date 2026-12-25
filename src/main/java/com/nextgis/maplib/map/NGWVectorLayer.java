@@ -1950,8 +1950,8 @@ public class NGWVectorLayer
                         proven = baseline;
                     } else {
                         UploadTransactionJournal.Entry tx = UploadTransactionJournal.find(db,entry.layer,entry.id);
-                        JSONObject wire = new JSONObject(tx == null ? cursorToJson(original)
-                                : cursorToTransactionJson(original));
+                        JSONObject wire = new JSONObject(tx == null ? cursorToJson(original, false, true)
+                                : cursorToTransactionJson(original, true));
                         if (hasVerifiedLisaHistorySource()) wire = LisaHistoryFields.forComparison(wire);
                         if (NgwFeatureData.sameSnapshot(submitted,wire)) proven = baseline;
                     }
@@ -6422,7 +6422,11 @@ public class NGWVectorLayer
 
     /** SQLite originals are Mercator; Tx payloads keep that explicit source CRS until server preparation. */
     private String cursorToTransactionJson(Cursor cursor) throws JSONException, IOException {
-        JSONObject body = new JSONObject(cursorToJson(cursor));
+        return cursorToTransactionJson(cursor, false);
+    }
+
+    private String cursorToTransactionJson(Cursor cursor, boolean legacyReceipt) throws JSONException, IOException {
+        JSONObject body = new JSONObject(cursorToJson(cursor, false, legacyReceipt));
         if (body.has(NGWUtil.NGWKEY_GEOM)) {
             GeoGeometry geometry = GeoGeometryFactory.fromBlob(cursor.getBlob(cursor.getColumnIndexOrThrow(Constants.FIELD_GEOM)));
             geometry.setCRS(GeoConstants.CRS_WEB_MERCATOR);
@@ -6438,6 +6442,14 @@ public class NGWVectorLayer
     }
 
     private String cursorToJson(Cursor cursor, boolean preserveOriginal)
+            throws JSONException, IOException
+    {
+        return cursorToJson(cursor, preserveOriginal, false);
+    }
+
+    // legacyReceipt is true only when reconstructing bytes for comparison with an
+    // already submitted request. Never use the lossy projection to send a new edit.
+    private String cursorToJson(Cursor cursor, boolean preserveOriginal, boolean legacyReceipt)
             throws JSONException, IOException
     {
         JSONObject rootObject = new JSONObject();
@@ -6463,7 +6475,11 @@ public class NGWVectorLayer
 
                 int type = field.getType();
 
-                if (preserveOriginal && cursor.isNull(i)) {
+                // A missing column was never selected. A selected SQL NULL is an explicit
+                // value on both create and update, including transaction and retry payloads.
+                if (!legacyReceipt && cursor.isNull(i) && (preserveOriginal || type == GeoConstants.FTInteger
+                        || type == GeoConstants.FTLong || type == GeoConstants.FTReal
+                        || type == GeoConstants.FTString)) {
                     valueObject.put(fieldName, JSONObject.NULL);
                     continue;
                 }
@@ -6481,10 +6497,8 @@ public class NGWVectorLayer
                         break;
 
                     case GeoConstants.FTString:
-                        String stringVal = cursor.getString(i);
-                        if (stringVal != null && (preserveOriginal || !stringVal.equals("null"))) {
-                            valueObject.put(fieldName, stringVal);
-                        }
+                        String text = cursor.getString(i);
+                        if (!legacyReceipt || text != null && !"null".equals(text)) valueObject.put(fieldName, text);
                         break;
 
                     case GeoConstants.FTDateTime:
