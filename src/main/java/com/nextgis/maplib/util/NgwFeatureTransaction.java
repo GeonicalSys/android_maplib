@@ -96,6 +96,7 @@ public final class NgwFeatureTransaction {
             if (UploadTransactionJournal.REJECTED.equals(entry.phase))
                 return new Result(false, false, false, true, -1, null, entry.reason);
             if (entry.commitStarted) return results(db, entry, base, resourceId, account, transport);
+            entry = UploadTransactionJournal.checkAllocation(db, entry, allocationBody);
 
             if (UploadTransactionJournal.PREPARING.equals(entry.phase)) {
                 try {
@@ -121,7 +122,7 @@ public final class NgwFeatureTransaction {
                 if (!ok(allocated)) return fail(db, entry, allocated, "transaction_allocation_failed", false, true, false);
                 try {
                     long tid = UploadOperationJournal.serverId(new JSONObject(allocated.getResponseBody()));
-                    entry = UploadTransactionJournal.allocated(db, entry, tid);
+                    entry = UploadTransactionJournal.allocated(db, entry, tid, allocationBody);
                 } catch (JSONException | NullPointerException error) {
                     return fail(db, entry, allocated, "transaction_allocation_response_invalid", false, true, false);
                 }
@@ -155,6 +156,37 @@ public final class NgwFeatureTransaction {
             } catch (IOException ignored) { /* GET is the only safe automatic recovery after commit started. */ }
             return results(db, entry, base, resourceId, account, transport);
         } finally { IN_FLIGHT.remove(key); }
+    }
+
+    /** A field-only retry uses the observed feature version and resource epoch together.
+     * A lost reply is resolved by reading the pinned feature before any next operation.
+     * Even a late first commit conflicts with a second operation against the same version. */
+    public static boolean updateFields(long resource, long feature, JSONObject before, JSONObject patch,
+            JSONObject metadata, JSONObject types, AccountUtil.AccountData account, Transport transport)
+            throws IOException, JSONException {
+        String epoch = allocationBody(metadata);
+        if (!new JSONObject(epoch).has("epoch") || feature < 0 || resource < 0
+                || UploadOperationJournal.serverId(before) != feature || !before.has("vid")
+                || patch.length() != 1 || !patch.has("fields")) return false;
+        long version = integral(before.get("vid"));
+        JSONObject changes = patch.getJSONObject("fields"), values = new JSONObject();
+        if (changes.length() == 0 || version == 0) return false;
+        for (Iterator<String> keys = changes.keys(); keys.hasNext();) {
+            String key = keys.next();
+            values.put(key, fieldValue(changes.get(key), types.getString(key)));
+        }
+        JSONObject operation = new JSONObject().put("action","feature.update").put("fid",feature)
+                .put("vid",version).put("fields",values);
+        String collection;
+        try { collection = baseUrl(account.url) + "/api/resource/" + resource + "/feature/transaction/"; }
+        catch (URISyntaxException error) { throw new IOException("Invalid server URL", error); }
+        HttpResponse allocated = transport.request("POST", collection, epoch, account);
+        if (!ok(allocated)) return false;
+        String item = collection + UploadOperationJournal.serverId(new JSONObject(allocated.getResponseBody()));
+        String body = new JSONArray().put(new JSONArray().put(0).put(operation)).toString();
+        if (!ok(transport.request("PUT", item, body, account))) return false;
+        HttpResponse committed = transport.request("POST", item, null, account);
+        return ok(committed) && UploadTransactionJournal.validCommittedBody(committed.getResponseBody());
     }
 
     private static Result results(SQLiteDatabase db, UploadTransactionJournal.Entry entry, String base,

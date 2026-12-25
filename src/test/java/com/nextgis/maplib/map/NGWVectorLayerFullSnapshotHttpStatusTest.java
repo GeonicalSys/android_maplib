@@ -69,7 +69,7 @@ public class NGWVectorLayerFullSnapshotHttpStatusTest {
         final int response;
         final byte[] body="[]".getBytes(StandardCharsets.UTF_8);
         int inputOpens, errorOpens, lengthReads;
-        boolean disconnected;
+        boolean disconnected, partialHeader;
         ModelConnection(int code) throws Exception { super(new URL("https://example.invalid/feature/"));response=code; }
         @Override public int getResponseCode() { return response; }
         @Override public String getResponseMessage() { return response==206 ? "Partial Content" : "technical status"; }
@@ -77,7 +77,7 @@ public class NGWVectorLayerFullSnapshotHttpStatusTest {
         @Override public int getContentLength() { lengthReads++;return body.length; }
         @Override public String getHeaderField(String name) {
             if("Content-Type".equalsIgnoreCase(name))return "application/json";
-            if("Content-Range".equalsIgnoreCase(name) && response==206)return "bytes 7-8/100";
+            if("Content-Range".equalsIgnoreCase(name) && (response==206 || partialHeader))return "bytes 7-8/100";
             return null;
         }
         @Override public InputStream getInputStream() { inputOpens++;return new ByteArrayInputStream(body); }
@@ -104,7 +104,11 @@ public class NGWVectorLayerFullSnapshotHttpStatusTest {
         }
     }
     private Result actual(int status) throws Exception {
+        return actual(status, false);
+    }
+    private Result actual(int status, boolean partial) throws Exception {
         ModelConnection connection=new ModelConnection(status);
+        connection.partialHeader = partial;
         ProbeLayer layer=new ProbeLayer(RuntimeEnvironment.getApplication(),directory.toFile(),connection);
         SyncResult sync=new SyncResult();
         Method method=NGWVectorLayer.class.getDeclaredMethod("downloadFullSnapshot",SyncResult.class,NgwSyncTrace.class);
@@ -130,6 +134,15 @@ public class NGWVectorLayerFullSnapshotHttpStatusTest {
         assertEquals(1,result.sync.stats.numIoExceptions);
         assertTrue(result.connection.disconnected);
     }
+    @Test public void partialHeaderOnA200CannotAuthorizeDeletion() throws Exception {
+        Result result = actual(200, true);
+        assertNull(result.file);
+        assertEquals(0, result.connection.inputOpens);
+        assertEquals(1, result.sync.stats.numIoExceptions);
+        assertTrue(result.connection.disconnected);
+        assertEquals(0, fileCount());
+    }
+
     @Test public void complete200StillStagesTheExactBody() throws Exception {
         Result result=actual(200);
         assertNotNull(result.file);assertTrue(result.file.isFile());

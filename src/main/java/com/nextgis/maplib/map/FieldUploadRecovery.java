@@ -7,7 +7,6 @@ import com.nextgis.maplib.util.AccountUtil;
 import com.nextgis.maplib.util.AttachItem;
 import com.nextgis.maplib.util.NGWUtil;
 import com.nextgis.maplib.util.NetworkUtil;
-import com.nextgis.maplib.util.NgwFeatureData;
 import com.nextgis.maplib.util.NgwSyncIo;
 import com.nextgis.maplib.util.UploadOperationJournal;
 
@@ -31,7 +30,7 @@ import java.util.Set;
 /** Read-only evidence. Current field-point uploads require a complete proof of absence.
  * Operations inventoried at upgrade have a separate, copy-only fallback. */
 final class FieldUploadRecovery {
-    static final long ABSENT = -1, CONFLICT = -2, INCOMPLETE = -3;
+    static final long ABSENT = -1, CONFLICT = -2, INCOMPLETE = -3, COPY = -4;
     private static final int MAX_ROWS = 5000;
     private final AccountUtil.AccountData account;
     private final long resource;
@@ -105,15 +104,42 @@ final class FieldUploadRecovery {
         }
     }
 
-    long point(JSONObject submitted, int srs, String where) throws Exception {
+    JSONObject feature(long id, int srs) throws Exception {
+        String url = NGWUtil.getFeaturesUrl(account.url, resource) + id
+                + "?extensions=attachment&geom_format=wkt&dt_format=iso&srs=" + srs;
+        JSONObject row = new JSONObject(read(url, 4 * 1024 * 1024));
+        if (UploadOperationJournal.serverId(row) != id) throw new JSONException("Feature identity changed");
+        return row;
+    }
+
+    long point(JSONObject submitted, int srs, String where, RecoverySelection.Files photos) throws Exception {
         JSONObject count = new JSONObject(read(NGWUtil.getFeatureCountUrl(account.url, resource, where), 4096));
+        Object size = count.get(where.isEmpty() ? "total_count" : "filtered_count");
+        if (!(size instanceof Long || size instanceof Integer) || ((Number) size).longValue() <= MAX_ROWS) {
+            try {
+                return selection(submitted, srs, where, photos, count);
+            } catch (LimitedSelection limited) {
+                // A smaller, independently counted slice can prove a match, never absence.
+            }
+        }
+        verifyPoint(submitted);
+        String filter = (where.isEmpty() ? "" : where + "&") + "intersects="
+                + java.net.URLEncoder.encode(submitted.getString("geom"), "UTF-8");
+        JSONObject nearby = new JSONObject(read(NGWUtil.getFeatureCountUrl(account.url, resource, filter), 4096));
+        long id = selection(submitted, srs, filter, photos, nearby);
+        if (id < 0) throw new LimitedSelection();
+        return id;
+    }
+
+    private long selection(JSONObject submitted, int srs, String where, RecoverySelection.Files photos,
+                           JSONObject count) throws Exception {
         int expected = count(count, !where.isEmpty());
         String limit = "&limit=" + (expected + 1);
         String url = NGWUtil.getFeaturesUrl(account.url, resource) + "?extensions=&geom_format=wkt&dt_format=iso&srs="
                 + srs + limit + (where.isEmpty() ? "" : "&" + where);
         JSONArray rows = new JSONArray(read(url, 4 * 1024 * 1024));
         JSONArray ids = new JSONArray(read(NGWUtil.getFeaturesIdOnlyUrl(account.url, resource, where) + limit, 512 * 1024));
-        return matchPoint(submitted, expected, rows, ids);
+        return matchPoint(submitted, expected, rows, ids, photos);
     }
 
     /** A timeout/5xx defers the attempt. A working old server may lack count, return a
@@ -139,7 +165,15 @@ final class FieldUploadRecovery {
                     + "&limit=" + (expected + 1)
                     + (where.isEmpty() ? "" : "&" + where);
             JSONArray rows = new JSONArray(read(url, 4 * 1024 * 1024));
-            if (rows.length() > MAX_ROWS) return LegacyUploadRecovery.REVIEW;
+            if (rows.length() != expected) return LegacyUploadRecovery.REVIEW;
+            JSONArray ids = new JSONArray(read(NGWUtil.getFeaturesIdOnlyUrl(account.url,resource,where)
+                    + "&limit=" + (expected + 1),512 * 1024));
+            if (ids.length() != expected) return LegacyUploadRecovery.REVIEW;
+            Set<Long> seen = new HashSet<>();
+            for (int i = 0; i < expected; i++)
+                if (!seen.add(UploadOperationJournal.serverId(ids.getJSONObject(i)))) return LegacyUploadRecovery.REVIEW;
+            for (int i = 0; i < expected; i++)
+                if (!seen.remove(UploadOperationJournal.serverId(rows.getJSONObject(i)))) return LegacyUploadRecovery.REVIEW;
             return LegacyUploadRecovery.exact(submitted, rows, expected);
         } catch (LimitedSelection partial) {
             return LegacyUploadRecovery.REVIEW;
@@ -148,24 +182,7 @@ final class FieldUploadRecovery {
 
     long legacyAttachment(long feature, AttachItem submitted, long size, ByteCheck check) throws Exception {
         try {
-            JSONArray rows = new JSONArray(read(NGWUtil.getFeatureAttachmentUrl(account.url, resource, feature),
-                    1024 * 1024));
-            long match = LegacyUploadRecovery.ABSENT;
-            Set<Long> ids = new HashSet<>();
-            for (int i = 0; i < rows.length(); i++) {
-                JSONObject item = rows.getJSONObject(i);
-                long id = UploadOperationJournal.serverId(item);
-                if (!ids.add(id)) return LegacyUploadRecovery.REVIEW;
-                if (!submitted.getDisplayName().equals(item.opt("name"))) continue;
-                String expected = submitted.getDescription() == null ? "" : submitted.getDescription();
-                if (!(item.isNull("description") ? "" : description(item)).equals(expected)) continue;
-                if (item.has("size") && item.optLong("size", -1) != size) continue;
-                if (check.matches(id)) {
-                    if (match >= 0) return LegacyUploadRecovery.REVIEW;
-                    match = id;
-                }
-            }
-            return match;
+            return attachment(feature, submitted, check);
         } catch (LimitedSelection partial) {
             return LegacyUploadRecovery.REVIEW;
         }
@@ -188,13 +205,18 @@ final class FieldUploadRecovery {
     }
 
     static long matchPoint(JSONObject submitted, int expected, JSONArray rows, JSONArray ids) throws Exception {
+        return matchPoint(submitted, expected, rows, ids, id -> 0);
+    }
+
+    static long matchPoint(JSONObject submitted, int expected, JSONArray rows, JSONArray ids,
+                           RecoverySelection.Files photos) throws Exception {
         if (expected < 0 || expected > MAX_ROWS || rows.length() != expected || ids.length() != expected)
             throw new JSONException("Incomplete point selection");
         verifyPoint(submitted);
         JSONObject fields = submitted.getJSONObject("fields");
         Set<Long> remaining = new HashSet<>();
         for (int i = 0; i < ids.length(); i++) remaining.add(UploadOperationJournal.serverId(ids.getJSONObject(i)));
-        long match = ABSENT;
+        RecoverySelection selection = new RecoverySelection();
         for (int i = 0; i < rows.length(); i++) {
             NgwSyncIo.checkInterrupted();
             JSONObject row = rows.getJSONObject(i);
@@ -210,12 +232,9 @@ final class FieldUploadRecovery {
                         && sent.getClass() != actual.getClass())
                     throw new JSONException("Unexpected business field type");
             }
-            if (NgwFeatureData.sameSubmittedData(submitted, row)) {
-                if (match >= 0) return CONFLICT;
-                match = id;
-            }
+            selection.consider(submitted, row, id, photos);
         }
-        return match;
+        return selection.id();
     }
 
     interface ByteCheck { boolean matches(long id) throws Exception; }
@@ -237,7 +256,8 @@ final class FieldUploadRecovery {
         java.util.Map<Long,JSONObject> remaining = new java.util.HashMap<>();
         for (int i = 0; i < listed.length(); i++) {
             JSONObject item = listed.getJSONObject(i);
-            remaining.put(UploadOperationJournal.serverId(item), item);
+            if (remaining.put(UploadOperationJournal.serverId(item), item) != null)
+                throw new JSONException("Repeated attachment identity");
         }
         long match = ABSENT;
         for (int i = 0; i < embedded.length(); i++) {
@@ -246,10 +266,10 @@ final class FieldUploadRecovery {
             JSONObject other = remaining.remove(id);
             if (other == null || !(item.get("name") instanceof String) || !item.get("name").equals(other.get("name"))
                     || !description(item).equals(description(other))) throw new JSONException("Inconsistent attachment");
-            if (!item.get("name").equals(submitted.getDisplayName())) continue;
-            if (match != ABSENT || !description(item).equals(submitted.getDescription() == null ? "" : submitted.getDescription())
-                    || !check.matches(id)) return CONFLICT;
-            match = id;
+            String description = submitted.getDescription();
+            if (item.getString("name").equals(submitted.getDisplayName())
+                    && description(item).equals(description == null ? "" : description)
+                    && check.matches(id) && (match == ABSENT || id < match)) match = id;
         }
         return match;
     }

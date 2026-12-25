@@ -31,6 +31,15 @@ public class NGWAttachmentUploadAckTest {
         byte[] transferred;
         String reviewFeature;
         boolean reviewedBytesMatch;
+        int rejection=503;
+        @Override protected JSONObject readResourceMetadataForHistory(AccountUtil.AccountData account) {
+            try {
+                return new JSONObject().put("resource",new JSONObject().put("id",77).put("cls","postgis_layer"))
+                    .put("postgis_layer",new JSONObject().put("srs",new JSONObject().put("id",3857)))
+                    .put("feature_layer",new JSONObject().put("fields",new JSONArray().put(
+                            new JSONObject().put("keyname","name").put("datatype","STRING"))));
+            } catch(JSONException invalid){throw new AssertionError(invalid);}
+        }
         Layer(Context app,File directory) {
             super(app,directory);mNGWLayerType=Connection.NGWResourceTypePostgisLayer;
             mNet=new NetworkUtil(app) {@Override public boolean isNetworkAvailable() {return true;}};
@@ -53,7 +62,7 @@ public class NGWAttachmentUploadAckTest {
             return response(201,reply);
         }
         @Override protected HttpResponse changeAttachOnServer(long feature,long attachment,String payload) {
-            metadataUpdates++;lastUpdate=payload;return response(allowUpdates?200:503,"{}");
+            metadataUpdates++;lastUpdate=payload;return response(allowUpdates?200:rejection,"{}");
         }
         @Override protected HttpResponse readFeatureForReview(long feature,AccountUtil.AccountData account) {return response(200,reviewFeature);}
         @Override protected boolean attachmentBytesMatch(UploadOperationJournal.Entry receipt,long id,AccountUtil.AccountData account) {return reviewedBytesMatch;}
@@ -156,7 +165,32 @@ public class NGWAttachmentUploadAckTest {
             });
             assertFalse(f.send());assertEquals(1,f.pending());assertEquals("later",f.layer.getAttachMap("42").get("91").getDescription());
             assertTrue(f.layer.lastAssociation.contains("submitted"));assertFalse(f.layer.lastAssociation.contains("later"));
-            assertTrue(f.layer.lastUpdate.contains("later"));f.layer.allowUpdates=true;assertTrue(f.send());assertEquals(0,f.pending());assertEquals(1,f.layer.associations);
+            assertTrue(f.layer.lastUpdate.contains("later"));
+            assertEquals(1,f.layer.metadataUpdates);
+            // A gateway returned 503 after the server stored the changed caption.
+            f.layer.reviewFeature="{\"id\":42,\"extensions\":{\"attachment\":[{\"id\":91,\"name\":\"photo.jpg\",\"description\":\"later\"}]}}";
+            f.layer.reviewedBytesMatch=false;
+            assertFalse(f.send());assertEquals(1,f.pending());
+            f.layer.reviewedBytesMatch=true;
+            assertTrue(f.send());assertEquals(0,f.pending());
+            assertTrue(f.send());assertEquals(1,f.layer.metadataUpdates);
+            assertEquals(1,f.layer.associations);assertEquals(1,f.layer.uploads);
+            assertArrayEquals(PHOTO,Files.readAllBytes(f.file(91).toPath()));
+        }
+    }
+    @Test public void rejectedCaptionIsRetriedDirectlyAfterTheRefusalIsCleared() throws Exception {
+        try(Fixture f=new Fixture()) {
+            f.layer.rejection=403;
+            f.layer.duringAssociation=()->LayerDatabaseTransaction.run(f.map.getDatabase(false),()->{
+                f.layer.metadata(LOCAL,"later");
+                FeatureChanges.add(f.map.getDatabase(false),f.layer.getChangeTableName(),42,LOCAL,Constants.CHANGE_OPERATION_CHANGED);
+                return null;
+            });
+            assertFalse(f.send());assertEquals(1,f.pending());
+            assertTrue(f.layer.lastUpdate.contains("later"));f.layer.allowUpdates=true;
+            assertTrue(f.send());assertEquals(0,f.pending());
+            assertEquals(2,f.layer.metadataUpdates);assertEquals(1,f.layer.associations);
+            assertEquals(1,f.layer.uploads);
         }
     }
     @Test public void anUnboundLegacyPhotoRequiresReviewBeforeANewAssociation() throws Exception {

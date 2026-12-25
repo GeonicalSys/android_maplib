@@ -24,6 +24,18 @@ public class ProjectSyncStateTest {
         assertEquals(1000, ProjectSyncState.lastComplete(context, a));
         assertEquals(2000, ProjectSyncState.lastComplete(context, b));
     }
+    @Test public void aChangeDuringThePassIsIncludedInTheNextRequest() {
+        Context context = RuntimeEnvironment.getApplication();
+        String path = new File(context.getFilesDir(), "tracked").getPath();
+        assertTrue(ProjectSyncState.markComplete(context, path, 900));
+        assertEquals(0, ProjectSyncState.changesSince(context, path));
+        assertTrue(ProjectSyncState.markComplete(context, path, 1500, 1000));
+        assertEquals(1500, ProjectSyncState.lastComplete(context, path));
+        assertEquals(1000, ProjectSyncState.changesSince(context, path));
+        assertFalse(ProjectSyncState.markComplete(context, path, 1600, 1800));
+        assertEquals(1000, ProjectSyncState.changesSince(context, path));
+    }
+
     @Test public void canonicalAliasesReadThePersistedOwningProjectClock() {
         Context context = RuntimeEnvironment.getApplication();
         File path = new File(context.getFilesDir(), "project");

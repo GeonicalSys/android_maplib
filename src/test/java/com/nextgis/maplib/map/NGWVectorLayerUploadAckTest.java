@@ -658,14 +658,25 @@ public class NGWVectorLayerUploadAckTest {
             assertEquals(2,f.pending());
         }
     }
-    @Test public void collisionRollsBackLocalRemapAndReceiptPreventsSecondPost() throws Exception {
+    @Test public void collisionKeepsBothLocalRowsAndResolvesTheAcceptedRemoteIdentityOnlyOnce() throws Exception {
         try(Fixture f=new Fixture()) {
             long id=f.insert("original");ContentValues other=new ContentValues();other.put("_id",42);
             other.put(Constants.FIELD_GEOM,new GeoPoint(8,9).toBlob());other.put("name","other");f.map.getDatabase(false).insertOrThrow("points",null,other);
-            assertFalse(f.layer.sendLocalChanges(new SyncResult()));assertNotNull(f.feature(id));
-            assertEquals(1,f.pending());assertEquals(UploadOperationJournal.ACCEPTED,f.receipt().state);
-            assertFalse(f.layer.sendLocalChanges(new SyncResult()));assertEquals(1,f.layer.posts);
+            assertTrue(f.layer.sendLocalChanges(new SyncResult()));
+            assertEquals(0,f.pending());
+            UploadOperationJournal.Entry accepted=f.receipt();
+            assertEquals(UploadOperationJournal.CONFIRMED,accepted.state);
+            assertEquals(42,accepted.remoteId);
+            assertTrue(f.layer.sendLocalChanges(new SyncResult()));
+            assertEquals(1,f.layer.posts);
             assertEquals("other",f.feature(42).getFieldValue("name"));
+            assertEquals("original",f.feature(id).getFieldValue("name"));
+            LegacyUploadLinks links=LegacyUploadLinks.load(f.map.getDatabase(false),"points",()->accepted.target);
+            assertTrue(links.displaced(42));
+            assertTrue(links.separate(id,42));
+            assertEquals(42,links.server(id));
+            try { links.server(42); fail("The previous occupant cannot update the new object"); }
+            catch (android.database.sqlite.SQLiteException expected) { assertTrue(links.displaced(42)); }
         }
     }
     @Test public void exactServerReadReconcilesLostResponseWithoutASecondPost() throws Exception {

@@ -94,6 +94,42 @@ public final class LegacyUploadStore {
         }
     }
 
+    /** Rebind only the exact old target. All layers are staged in one transaction
+     * while the archive is still held. A process restart can repeat this step. */
+    public static void adoptArchive(SQLiteDatabase db, String layer, String oldTarget, String target) {
+        if (!db.inTransaction() || oldTarget.isEmpty() || target.isEmpty())
+            throw new SQLiteException("Invalid archived upload target");
+        capture(db);
+        String changes = layer + CHANGES_NAME_POSTFIX;
+        FeatureChanges.ensureOperationIdentity(db, changes);
+        ContentValues binding = new ContentValues();
+        binding.put("target", target);
+        // Never rewrite frozen history or reinterpret a different server as this one.
+        for (String table : Arrays.asList(TABLE, "ngm_upload_receipts", "ngm_upload_transactions",
+                "ngm_upload_links_230", "ngm_upload_recovery_destinations", "ngm_upload_conflict_copies")) {
+            if (exists(db, table)) db.update(table, binding, "layer=? AND target=?",
+                    new String[]{layer, oldTarget});
+        }
+        List<Long> ready = new ArrayList<>();
+        try (Cursor rows = db.query(changes, new String[]{FIELD_ID, FIELD_FEATURE_ID},
+                FeatureChanges.getReadySelectionForSync(changes), null, null, null, FIELD_ID)) {
+            while (rows.moveToNext()) {
+                if (FeatureSaveJournal.isUploadHeld(db, layer, rows.getLong(1)))
+                    throw new SQLiteException("Restored operation is owned by an incomplete form");
+                ready.add(rows.getLong(0));
+            }
+        }
+        for (long record : ready) {
+            String token = FeatureChanges.bindOperationId(db, changes, record);
+            UploadOperationJournal.Entry prior = UploadOperationJournal.metadata(db, layer, token);
+            if (prior != null && !target.equals(prior.target))
+                throw new SQLiteException("Restored receipt changed destination");
+            // Even an unsent row in a snapshot may have been delivered since the backup.
+            follow(db, layer, changes, record, target);
+            bind(db, layer, token, target);
+        }
+    }
+
     public static boolean contains(SQLiteDatabase db, String layer, String token) {
         if (token == null || !exists(db, TABLE)) return false;
         try (Cursor c = db.query(TABLE, new String[]{"token"}, "layer=? AND token=?",

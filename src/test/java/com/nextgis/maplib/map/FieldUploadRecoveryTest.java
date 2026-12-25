@@ -39,19 +39,19 @@ public class FieldUploadRecoveryTest {
         assertEquals(101, FieldUploadRecovery.matchPoint(submitted(),61,rows,index));
     }
 
-    @Test public void absenceRequiresCompleteSetAndDifferentPointOrBusinessFields() throws Exception {
+    @Test public void samePointWithAnOfficeEditIsNeverEvidenceOfAbsence() throws Exception {
         JSONArray rows = new JSONArray().put(point(1,"A","POINT (1 3)")).put(point(2,"B","POINT (1 2)"));
-        assertEquals(FieldUploadRecovery.ABSENT, FieldUploadRecovery.matchPoint(submitted(),2,rows,ids(2,1)));
+        assertEquals(2, FieldUploadRecovery.matchPoint(submitted(),2,rows,ids(2,1)));
         assertEquals(FieldUploadRecovery.ABSENT, FieldUploadRecovery.matchPoint(submitted(),0,new JSONArray(),ids()));
     }
 
-    @Test public void twoMatchingIdsRequireReviewRegardlessOfOrderAndHistory() throws Exception {
+    @Test public void indistinguishableIdsAreResolvedRegardlessOfOrderAndHistory() throws Exception {
         JSONObject older = point(9,"A","POINT (1 2)"), chosen = point(100,"A","POINT (1 2)");
         chosen.getJSONObject("fields").put("created_by","other");
         JSONObject unrelated = point(501,"B","POINT (1 2)");
         JSONArray rows = new JSONArray().put(chosen).put(older).put(unrelated);
-        assertEquals(FieldUploadRecovery.CONFLICT, FieldUploadRecovery.matchPoint(submitted(),3,rows,ids(9,501,100)));
-        assertEquals(FieldUploadRecovery.CONFLICT, FieldUploadRecovery.matchPoint(submitted(),2,new JSONArray().put(older).put(chosen),ids(100,9)));
+        assertEquals(9, FieldUploadRecovery.matchPoint(submitted(),3,rows,ids(9,501,100)));
+        assertEquals(9, FieldUploadRecovery.matchPoint(submitted(),2,new JSONArray().put(older).put(chosen),ids(100,9)));
     }
 
     @Test public void partialDuplicateChangedAndIncompleteFieldsCannotAuthorizeCreation() throws Exception {
@@ -82,8 +82,18 @@ public class FieldUploadRecoveryTest {
         assertEquals(42,FieldUploadRecovery.matchAttachment(sent,list,list,id -> id == 42));
         assertEquals(FieldUploadRecovery.ABSENT,FieldUploadRecovery.matchAttachment(sent,empty,empty,id -> false));
         assertThrows(JSONException.class, () -> FieldUploadRecovery.matchAttachment(sent,empty,list,id -> true));
-        assertEquals(FieldUploadRecovery.CONFLICT,FieldUploadRecovery.matchAttachment(sent,list,list,id -> false));
+        assertEquals(FieldUploadRecovery.ABSENT,FieldUploadRecovery.matchAttachment(sent,list,list,id -> false));
         list.put(new JSONObject(item.toString()).put("id",43));
-        assertEquals(FieldUploadRecovery.CONFLICT,FieldUploadRecovery.matchAttachment(sent,list,list,id -> true));
+        assertEquals(42,FieldUploadRecovery.matchAttachment(sent,list,list,id -> true));
+        assertEquals(43,FieldUploadRecovery.matchAttachment(sent,list,list,id -> id == 43));
+        item.put("name","other.jpg");
+        assertEquals(43,FieldUploadRecovery.matchAttachment(sent,list,list,id -> true));
+        item.put("name","photo.jpg").put("description","other");
+        assertEquals(43,FieldUploadRecovery.matchAttachment(sent,list,list,id -> true));
+        item.put("description","test");
+        JSONArray reversed = new JSONArray().put(list.get(1)).put(list.get(0));
+        assertEquals(42,FieldUploadRecovery.matchAttachment(sent,reversed,list,id -> true));
+        assertThrows(JSONException.class, () -> FieldUploadRecovery.matchAttachment(sent,list,
+                new JSONArray().put(item).put(item),id -> true));
     }
 }

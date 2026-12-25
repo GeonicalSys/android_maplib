@@ -48,9 +48,10 @@ final class LegacyUploadRecovery {
     /** The original stays in the journal. Only proven LISA metadata may suppress history
      * names. Missing business fields prevent final acknowledgement even after a copy. */
     static final class Projection {
-        final JSONObject body;
+        final JSONObject body, comparable;
         final Set<String> deferred;
-        Projection(JSONObject body, Set<String> deferred) {
+        Projection(JSONObject body, JSONObject comparable, Set<String> deferred) {
+            this.comparable = comparable;
             this.body = body;
             this.deferred = deferred;
         }
@@ -70,7 +71,7 @@ final class LegacyUploadRecovery {
         }
         if (body.has("id") || body.has("extensions") || (!body.has("geom") && (fields == null || fields.length() == 0)))
             throw new JSONException("Unsafe copy payload");
-        return new Projection(body, deferred);
+        return new Projection(body, managedHistory ? LisaHistoryFields.forComparison(body) : body, deferred);
     }
 
     /** Geometry is compared structurally, including every ring and part. Never link an
@@ -88,8 +89,9 @@ final class LegacyUploadRecovery {
             if (!seen.add(id) || !(row.opt("geom") instanceof String)
                     || row.optJSONObject("fields") == null) return REVIEW;
             if (NgwFeatureData.sameSubmittedData(submitted, row)) {
-                if (result >= 0) return REVIEW;
-                result = id;
+                // Equivalent objects stay on the server. Pick a stable identity
+                // independently of page order, only after checking the complete list.
+                if (result < 0 || id < result) result = id;
             }
         }
         return result;

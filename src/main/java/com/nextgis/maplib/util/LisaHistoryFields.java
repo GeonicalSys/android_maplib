@@ -152,6 +152,15 @@ public final class LisaHistoryFields {
         return verified > 0;
     }
 
+    /** Called only after verifying the current PostGIS resource. District is assigned
+     * by the server trigger. Keep it in SQLite, the wire payload and access filters. */
+    public static JSONObject forComparison(JSONObject payload) throws JSONException {
+        JSONObject comparable = withoutServerManagedFields(payload);
+        if (comparable != null && comparable.optJSONObject(NGWUtil.NGWKEY_FIELDS) != null)
+            comparable.getJSONObject(NGWUtil.NGWKEY_FIELDS).remove("district");
+        return comparable;
+    }
+
     /** Copies a payload so a frozen upload receipt is never modified by comparison. */
     public static JSONObject withoutServerManagedFields(JSONObject payload) throws JSONException {
         if (payload == null) {

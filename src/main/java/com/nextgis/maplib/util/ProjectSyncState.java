@@ -180,10 +180,10 @@ public final class ProjectSyncState {
     }
 
     private static final class ClockState {
-        long confirmed;
+        long confirmed, since;
         long nextInvocation;
         long confirmedInvocation;
-        ClockState(long confirmed) { this.confirmed = confirmed; }
+        ClockState(long confirmed, long since) { this.confirmed = confirmed; this.since = since; }
     }
 
     private static OwnerState owner(SharedPreferences preferences) {
@@ -208,6 +208,15 @@ public final class ProjectSyncState {
     }
 
     public static long lastComplete(Context context, String path) {
+        return readClock(context, path, false);
+    }
+
+    /** Replay from before the first read. Old installations have no safe lower bound. */
+    public static long changesSince(Context context, String path) {
+        return readClock(context, path, true);
+    }
+
+    private static long readClock(Context context, String path, boolean since) {
         if (path == null) return 0L;
         try {
             String project = key(path);
@@ -215,19 +224,24 @@ public final class ProjectSyncState {
             OwnerState owner = owner(preferences);
             synchronized (STATE_LOCK) {
                 ClockState clock = owner.clocks.get(project);
-                if (clock != null) return clock.confirmed;
+                if (clock != null) return since ? clock.since : clock.confirmed;
             }
             // A writer may install a shield while getLong is reading its mutable cache.
-            long value = preferences.getLong(project, 0L);
+            long value = preferences.getLong(since ? project + ".since" : project, 0L);
             synchronized (STATE_LOCK) {
                 ClockState clock = owner.clocks.get(project);
-                return clock == null ? value : clock.confirmed;
+                return clock == null ? value : since ? clock.since : clock.confirmed;
             }
         }
         catch (IOException error) { return 0L; }
     }
 
     public static boolean markComplete(Context context, String path, long time) {
+        return markComplete(context, path, time, 0L);
+    }
+
+    public static boolean markComplete(Context context, String path, long time, long started) {
+        if (started < 0 || started > time) return false;
         FieldTrace.event("sync.completion_requested","at",time);
         if (path == null || time <= 0) return false;
         try {
@@ -239,10 +253,11 @@ public final class ProjectSyncState {
                 synchronized (STATE_LOCK) { clock = owner.clocks.get(project); }
                 if (clock == null) {
                     long previous = preferences.getLong(project, 0L);
+                    long previousSince = preferences.getLong(project + ".since", 0L);
                     synchronized (STATE_LOCK) {
                         clock = owner.clocks.get(project);
                         if (clock == null) {
-                            clock = new ClockState(previous);
+                            clock = new ClockState(previous, previousSince);
                             owner.clocks.put(project, clock);
                         }
                     }
@@ -250,12 +265,16 @@ public final class ProjectSyncState {
                 final long invocation;
                 synchronized (STATE_LOCK) { invocation = ++clock.nextInvocation; }
                 // Install the confirmed view before edit/putLong can call any observer.
-                boolean committed = preferences.edit().putLong(project, time).commit();
+                SharedPreferences.Editor editor = preferences.edit().putLong(project, time);
+                if (started > 0) editor.putLong(project + ".since", started);
+                else if (preferences.contains(project + ".since")) editor.remove(project + ".since");
+                boolean committed = editor.commit();
                 if (committed) {
                     synchronized (STATE_LOCK) {
                         // A nested listener may have completed a later successful invocation.
                         if (invocation > clock.confirmedInvocation) {
                             clock.confirmed = time;
+                            clock.since = started;
                             clock.confirmedInvocation = invocation;
                         }
                     }

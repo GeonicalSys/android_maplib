@@ -366,6 +366,34 @@ public final class UploadOperationJournal {
         });
     }
 
+    /** Enrol only a previously dispatched mutation whose final response was lost.
+     * A new edit (including a different UUID on the same feature) goes straight out. */
+    public static void recoverUnanswered(SQLiteDatabase db, String layer, String changes) {
+        if (!exists(db)) return;
+        String queue = "\"" + changes.replace("\"", "\"\"") + "\"";
+        LayerDatabaseTransaction.run(db, () -> {
+            List<Long> records = new java.util.ArrayList<>();
+            List<String> targets = new java.util.ArrayList<>();
+            String sql = "SELECT r.operation_id,r.change_id,r.target FROM " + TABLE + " r JOIN " + queue
+                    + " q ON q." + FeatureChanges.OPERATION_UUID + "=r.operation_id AND q."
+                    + Constants.FIELD_ID + "=r.change_id AND q." + Constants.FIELD_FEATURE_ID + "=r.feature_id"
+                    + " WHERE r.layer=? AND r.operation IN ('update','delete','attachment_update','attachment_delete')"
+                    + " AND (r.state IN (?,?) OR (r.state=? AND (r.reason IN ('response_uncertain','http_408')"
+                    + " OR r.reason GLOB 'http_5[0-9][0-9]')))";
+            try (Cursor c = db.rawQuery(sql,new String[]{layer,SENDING,UNCERTAIN,RETRY_PENDING})) {
+                while (c.moveToNext()) {
+                    String id = c.getString(0);
+                    if (isInFlight(db,layer,id) || LegacyUploadStore.contains(db,layer,id)) continue;
+                    records.add(c.getLong(1));
+                    targets.add(c.getString(2));
+                }
+            }
+            for (int i=0; i<records.size(); i++)
+                LegacyUploadStore.follow(db,layer,changes,records.get(i),targets.get(i));
+            return null;
+        });
+    }
+
     public static boolean blocksFeature(SQLiteDatabase db, String layer,String changes,long featureId) {
         if (!exists(db)) return false;
         if(!FeatureChanges.hasOperationIdentity(db,changes))return true;

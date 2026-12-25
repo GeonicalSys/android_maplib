@@ -181,6 +181,31 @@ public class LegacyUploadRecoveryTest {
                         .put(new JSONObject().put("keyname","created_by").put("datatype","STRING"))
                         .put(new JSONObject().put("keyname","name").put("datatype","STRING"))));
     }
+    @Test public void districtIsIgnoredOnlyForVerifiedBusinessLayersAndOnlyDuringComparison() throws Exception {
+        JSONObject source = new JSONObject().put("geom","POINT (2 4)").put("fields",new JSONObject()
+                .put("name","field").put("district",7).put("created_by","operator"));
+        String frozen = source.toString();
+        for (String cls : new String[]{"postgis_layer","vector_layer"}) {
+            JSONObject meta = schema(cls);
+            meta.getJSONObject("feature_layer").getJSONArray("fields").put(
+                    new JSONObject().put("keyname","district").put("datatype","INTEGER"));
+            meta.getJSONObject(cls).put("geometry_type","POINT").put("schema","dynamic").put("table","field_points");
+            for (String table : new String[]{"field_points","foreign_points"}) {
+                meta.getJSONObject(cls).put("table",table);
+                LegacyUploadRecovery schema = new LegacyUploadRecovery(meta,7,3857,"test","https://example.invalid");
+                LegacyUploadRecovery.Projection p = schema.project(frozen);
+                assertEquals(7,p.body.getJSONObject("fields").getInt("district"));
+                JSONObject office = new JSONObject(frozen);
+                office.getJSONObject("fields").put("district",9);
+                boolean known = "postgis_layer".equals(cls) && "field_points".equals(table);
+                assertEquals(known,com.nextgis.maplib.util.NgwFeatureData.sameSubmittedData(p.comparable,office));
+                office.getJSONObject("fields").put("name","office");
+                assertFalse(com.nextgis.maplib.util.NgwFeatureData.sameSubmittedData(p.comparable,office));
+                assertEquals(frozen,source.toString());
+            }
+        }
+    }
+
     @Test public void genericLayerIsNotLisaHistoryAndMissingFieldsAreNeverReportedDelivered() throws Exception {
         JSONObject meta = schema("vector_layer");
         LegacyUploadRecovery recovery = new LegacyUploadRecovery(meta,7,3857,"test","https://example.invalid");
@@ -206,7 +231,9 @@ public class LegacyUploadRecoveryTest {
         JSONObject changed = new JSONObject(feature.toString()).put("id",76);
         changed.getJSONObject("fields").put("n",0);
         rows.put(changed);
-        assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows,4));
+        assertEquals(12, LegacyUploadRecovery.exact(feature, rows, 4));
+        assertEquals(12, LegacyUploadRecovery.exact(feature, new JSONArray()
+                .put(rows.getJSONObject(2)).put(rows.getJSONObject(0)), 2));
         assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows,5001));
         assertEquals(LegacyUploadRecovery.REVIEW,LegacyUploadRecovery.exact(feature,rows.put(changed),5));
         assertEquals(12, LegacyUploadRecovery.exact(feature,

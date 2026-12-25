@@ -486,6 +486,16 @@ public class NGWVectorLayerHistoryFieldsTest {
         assertEquals("Generic layers do not request history metadata", 2, layer.reviewReads);
     }
 
+    @Test public void districtRemainsInTheFrozenPayloadAndWireData() throws Exception {
+        JSONObject original = new ProbeLayer().serialize(true);
+        original.getJSONObject("fields").put("district",33);
+        String before = original.toString();
+        assertFalse(LisaHistoryFields.forComparison(original).getJSONObject("fields").has("district"));
+        assertEquals(33,LisaHistoryFields.withoutServerManagedFields(original).getJSONObject("fields").getInt("district"));
+        assertEquals(before,original.toString());
+        assertFalse(LisaHistoryFields.isServerManaged("district"));
+    }
+
     @Test public void comparisonCopiesRemoveOnlyHistoryAndLeaveFrozenPayloadBytesUntouched() throws Exception {
         JSONObject submitted = new ProbeLayer().serialize(true);
         submitted.put("extensions", new JSONObject().put("attachment", new JSONArray().put(12)));

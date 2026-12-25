@@ -64,6 +64,12 @@ public final class UploadAttachmentRemap {
     }
     public static java.util.List<Long> localFiles(File layer, long feature) throws IOException, JSONException {
         File directory = folder(layer,feature);
+        if (!child(directory,"meta.json").exists()) {
+            if (!directory.exists()) return java.util.Collections.emptyList();
+            File[] files = directory.listFiles();
+            if (files == null || files.length > 0) throw new IOException("Attachment metadata unavailable");
+            return java.util.Collections.emptyList();
+        }
         JSONArray rows = metadata(directory);
         java.util.List<Long> result = new java.util.ArrayList<>();
         for (int i = 0; i < rows.length(); i++) {
@@ -231,8 +237,18 @@ public final class UploadAttachmentRemap {
             else updated.put(item);
         }
         boolean recovered=LegacyUploadStore.contains(db,receipt.layer,receipt.id);
-        boolean newer=recovered && before!=null && receipt.attachId!=receipt.remoteId && original.isFile()
-                && (!expected.equals(sha256(original)) || !new AttachItemView(before).matches(submitted(receipt)));
+        boolean metadataChanged=before!=null && !new AttachItemView(before).matches(submitted(receipt));
+        boolean newer=before!=null && receipt.attachId!=receipt.remoteId && original.isFile()
+                && (!expected.equals(sha256(original)) || recovered && metadataChanged);
+        if (!recovered && !newer && metadataChanged) {
+            // A fresh caption edit follows the confirmed attachment ID. Reusing the
+            // same bytes must never generate a second upload or a second association.
+            java.util.List<String> pending=FeatureChanges.changedAttachmentOperationIds(
+                    db,changes,receipt.featureId,receipt.attachId);
+            pending.removeAll(receipt.acknowledgedChanges);
+            if (pending.isEmpty())
+                FeatureChanges.add(db,changes,receipt.featureId,receipt.attachId,Constants.CHANGE_OPERATION_CHANGED);
+        }
         if(before!=null&&after!=null && !(newer && new AttachItemView(after).matches(submitted(receipt))))
             throw new IOException("Attachment destination already has metadata");
         if(before==null&&after==null)throw new IOException("Attachment metadata is missing");
@@ -256,7 +272,7 @@ public final class UploadAttachmentRemap {
             // The accepted older file and its metadata now have the remote ID. Keep the
             // newer local file where it is. Its next attempt must use a new identity.
             long next=FeatureChanges.add(db,changes,receipt.featureId,receipt.attachId,Constants.CHANGE_OPERATION_NEW);
-            LegacyUploadStore.follow(db,receipt.layer,changes,next,receipt.target);
+            if (recovered) LegacyUploadStore.follow(db,receipt.layer,changes,next,receipt.target);
         } else {
             db.update(changes,row,Constants.FIELD_FEATURE_ID+"=? AND "+Constants.FIELD_ATTACH_ID+"=? AND ("+Constants.FIELD_OPERATION+" & "+Constants.CHANGE_OPERATION_ATTACH+")!=0",
                     new String[]{Long.toString(receipt.featureId),Long.toString(receipt.attachId)});
